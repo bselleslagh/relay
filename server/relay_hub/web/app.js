@@ -966,7 +966,7 @@ function mcpClientCard(info, requestedClient) {
       tab: "Claude Desktop",
       name: "Claude Desktop",
       symbol: "browser",
-      subtitle: "Local bridge over your tailnet using mcp-remote (Node.js 20.18 or later).",
+      subtitle: "Local bridge over your tailnet using mcp-remote (Node.js 20.18.1 or later).",
       steps: [
         step(1, "Add to claude_desktop_config.json",
           h("p", {}, "Open ", h("strong", { text: "Settings → Developer → Edit Config" }),
@@ -1037,7 +1037,7 @@ function bearerTokenCard(mcpUrl, tokenEnv) {
       h("code", { text: "relay-hub generate-token" }), "."),
     h("p", { class: "step-note" }, "To keep the token out of a config file, put it in an environment variable. Claude Code reads it as ",
       h("code", { text: `\${${tokenEnv}}` }), ", Cursor and Windsurf as ", h("code", { text: `\${env:${tokenEnv}}` }),
-      ". Other apps need the value itself."));
+      ". In other apps, use their secret or environment-variable setting where they have one rather than writing the token into a file."));
 }
 
 async function agentsView(params) {

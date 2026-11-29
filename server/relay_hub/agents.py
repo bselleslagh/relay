@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import shlex
 import zlib
 from importlib import resources
 from importlib.resources.abc import Traversable
@@ -72,7 +73,7 @@ def mcp_install(mcp_url: str) -> dict[str, Any]:
             "config": _pretty({"servers": {PLUGIN: {"type": "http", "url": mcp_url}}}),
         },
         "gemini_cli": {
-            "command": f"gemini mcp add --transport http --scope user {PLUGIN} {mcp_url}",
+            "command": f"gemini mcp add --transport http --scope user {PLUGIN} {shlex.quote(mcp_url)}",
             "config": _pretty({"mcpServers": {PLUGIN: {"httpUrl": mcp_url}}}),
         },
         "windsurf": {

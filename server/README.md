@@ -43,7 +43,7 @@ Data lives in the `relay-hub-data` volume (`/data/relay-hub.sqlite3`). Back it u
 | `RELAY_HUB_TAILSCALE_LOGINS` | empty | Optional comma-separated allowlist of Tailscale Serve identities, e.g. `you@github`. When set, every request except `/healthz` must arrive through Serve from one of these users. Serve strips client-supplied copies of the header. Requests from the host itself or from tagged devices are then refused. |
 | `RELAY_HUB_PAIRING_MINUTES` | `10` | Lifetime of a pairing code. |
 | `RELAY_HUB_PUBLISH_PORT` | `8787` | Host port bound on `127.0.0.1` by `compose.yaml`. |
-| `RELAY_HUB_PUBLIC_URL` | empty | Your hub address, such as `https://<machine>.<tailnet>.ts.net:8443`. Turns on agent sign-in (OAuth) and the Claude Code and Codex plugin. Without it, MCP clients use the token. |
+| `RELAY_HUB_PUBLIC_URL` | empty | Your hub address, such as `https://<machine>.<tailnet>.ts.net:8443`. Turns on OAuth sign-in, one-click MCP install links, and the Claude Code and Codex plugin. Without it, MCP clients use the token. |
 
 ## Pair the iPhone
 
@@ -66,7 +66,7 @@ Open your hub address, `https://<machine>.<tailnet>.ts.net:8443`, in a browser o
 - **Today:** steps, active energy, exercise, resting heart rate, last night's sleep and sync freshness, with a seven-day chart and recent workouts.
 - **Data:** every type Relay uploaded, grouped as in the app. Each type has daily totals or averages with their range over 7, 30 or 90 days, a table view, and its latest readings. Sleep shows each night's stages; workouts list every session.
 - **Meals:** daily nutrition, the food log, and meals queued through the hub with their Apple Health status. **Log a meal** queues a meal exactly like the assistant's `log_meal`, and **Cancel** works like `cancel_entry`.
-- **Hub:** sync status, the paired iPhone, coding agents, the meal queue and this browser's sign-in. **Coding agents** installs Relay Hub in Claude Code or Codex and lists the agents you approved.
+- **Hub:** sync status, the paired iPhone, connected AI apps, the meal queue and this browser's sign-in. **Connect an AI app** installs Relay Hub in Claude Code, Codex, Cursor, VS Code or any other MCP app, and lists the apps you approved.
 
 The browser calls the same tools as an MCP client, so both always show the same numbers and follow the same rules. Health data itself only comes from Apple Health: the only thing the web UI can add is a meal, which Relay saves to Apple Health on its next sync and then uploads back with the rest of your nutrition.
 
@@ -88,7 +88,7 @@ The MCP endpoint is `https://<machine>.<tailnet>.ts.net:8443/mcp` (streamable HT
 
 ### Claude Code and Codex: the Relay Hub plugin
 
-With `RELAY_HUB_PUBLIC_URL` set, open **Hub → Coding agents** in the web UI. **Install in Claude Code** and **Install in Codex** open the agent with the install command typed in (`claude-cli://` and `codex://` links); the page also shows the commands to paste into a terminal:
+With `RELAY_HUB_PUBLIC_URL` set, open **Hub → Connect an AI app** in the web UI. **Install in Claude Code** and **Install in Codex** open the agent with the install command typed in (`claude-cli://` and `codex://` links); the page also shows the commands to paste into a terminal:
 
 ```sh
 claude plugin install relay-hub --marketplace https://<machine>.<tailnet>.ts.net:8443/agents.git
@@ -101,9 +101,20 @@ The hub serves this marketplace itself, as a read-only Git repository at `/agent
 
 Then sign in once: in Claude Code run `/mcp`, choose `relay-hub` and pick Authenticate; in Codex run `codex mcp login relay-hub`. Your browser opens the hub, where you approve the agent while signed in to the web UI.
 
-- The hub is its own OAuth 2.1 authorization server: agents register themselves, use PKCE, and may only return to the computer they run on (`http://localhost` or `http://127.0.0.1` redirect URIs).
-- Each approval is one agent with its own tokens. Access tokens last an hour and refresh tokens rotate on every use; only their hashes are stored. An agent unused for 90 days signs in again.
-- **Hub → Coding agents** lists connected agents and disconnects them, as do `relay-hub agents` and `relay-hub revoke-agent <id>`.
+- The hub is its own OAuth 2.1 authorization server: apps register themselves, use PKCE, and may only return to the computer they run on (`http://localhost` or `http://127.0.0.1` redirect URIs).
+- Each approval is one grant with its own tokens. Access tokens last an hour and refresh tokens rotate on every use; only their hashes are stored. An app unused for 90 days signs in again.
+- **Hub → Connect an AI app** lists connected apps and disconnects them, as do `relay-hub agents` and `relay-hub revoke-agent <id>`.
+
+### Other MCP apps, with OAuth
+
+On **Hub → Connect an AI app**, **Other MCP apps** provides the hub's `/mcp` URL with a copy button and ready-to-use setup for clients that sign in with OAuth:
+
+- **Cursor:** one-click `cursor://anysphere.cursor-deeplink/mcp/install?...` button or `~/.cursor/mcp.json` (`url`).
+- **VS Code & GitHub Copilot:** one-click `vscode:mcp/install?...` button or `mcp.json` (`servers` with `"type": "http"` and `url`).
+- **Gemini CLI:** `gemini mcp add --transport http --scope user relay-hub <hub>/mcp` or `~/.gemini/settings.json` (`httpUrl`), then `/mcp auth relay-hub`.
+- **Windsurf:** `~/.codeium/windsurf/mcp_config.json` (`serverUrl`).
+- **Claude Desktop:** `claude_desktop_config.json` with `npx -y mcp-remote <hub>/mcp` so the connection and loopback OAuth callback stay on your tailnet computer rather than Anthropic's cloud servers.
+- **Any other MCP app:** a standard `mcpServers` JSON block (`"type": "http"`, `url`).
 
 ### Any MCP client, with the token
 
@@ -187,7 +198,7 @@ Used by the web UI. All routes are same-origin; `POST` routes require the header
 | `POST /web/api/sign-in` | `{"code"}` → `201` and the session cookie; `403` invalid code; `429` too many wrong codes. |
 | `POST /web/api/sign-out` | Ends this browser's session. |
 | `POST /web/api/tools/<tool>` | Calls one of the MCP tools above with a JSON object of arguments and returns its result. `401` without a session; `400`/`422` with `{"error"}` for invalid arguments. |
-| `GET /web/api/agents` | Connected agents, the MCP address and the plugin marketplace address. |
+| `GET /web/api/agents` | Connected apps, the MCP address, one-click install links and client configurations, and the plugin marketplace address. |
 | `POST /web/api/agents/<id>/revoke` | Disconnects an agent. |
 | `GET /web/api/connect/<request>` | An agent's pending sign-in: its name and where the browser returns. `404` once answered or after 10 minutes. |
 | `POST /web/api/connect/<request>` | `{"allow": true\|false}` → `{"redirect"}`, the agent's own address with a one-time code, or `access_denied`. |

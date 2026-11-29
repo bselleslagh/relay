@@ -58,7 +58,7 @@ One server is active at a time. To change server type, disconnect explicitly in 
 | Connection recovery | Keep pending batches on the iPhone and retry when the hub is reachable. |
 | AI meal logging | An assistant logs meals over MCP; Relay saves each one to Apple Health as a food entry. |
 | Web UI | Browse today's numbers, every data type, sleep stages, workouts and nutrition in your browser, and log meals. Same look as the app, signed in with a one-time code. |
-| Coding agents | Install Relay Hub in Claude Code or Codex from the web UI: one plugin with the MCP server and a skill. Each agent signs in through your browser; no token to copy. |
+| AI apps & MCP | Connect Claude Code, Codex, Cursor, VS Code or any MCP app from one page in the web UI. Apps sign in with OAuth through your browser; no token to copy. |
 | Native interface | SwiftUI, Liquid Glass navigation, system controls, accessibility text sizes and Reduce Motion support. |
 
 ## Get started
@@ -102,7 +102,7 @@ Relay Hub stores what Relay uploads in SQLite and serves it over MCP. Its tools 
 - read nutrition totals and a food log;
 - log, list and cancel meals.
 
-The hub also serves a web UI at its own address, in the same style as the app, with the same data and meal logging. See [Web UI](server/README.md#web-ui). From its **Coding agents** page you install Relay Hub in Claude Code or Codex and approve each agent's sign-in. See [the Relay Hub plugin](server/README.md#claude-code-and-codex-the-relay-hub-plugin).
+The hub also serves a web UI at its own address, in the same style as the app, with the same data and meal logging. See [Web UI](server/README.md#web-ui). From its **Connect an AI app** page you install Relay Hub in Claude Code, Codex, Cursor, VS Code or any other MCP client and approve each app's sign-in. See [Connect an AI assistant](server/README.md#connect-an-ai-assistant).
 
 Relay pulls queued meals on its next sync, saves each one to Apple Health with stable sync identifiers so retries never duplicate, and acknowledges it. Relay asks for write access only for dietary energy, protein, carbohydrates, total fat, fiber and sugar. See [the Relay Hub guide](server/README.md) for setup, MCP client configuration, the security model and the API.
 

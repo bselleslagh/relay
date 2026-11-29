@@ -1,4 +1,4 @@
-// Relay Hub web UI: browse what Relay uploaded, log meals that Relay saves on the iPhone and connect coding agents.
+// Relay Hub web UI: browse what Relay uploaded, log meals that Relay saves on the iPhone and connect AI apps.
 // Every number comes from the same tools an MCP client uses (POST /web/api/tools/<name>).
 
 import {
@@ -822,11 +822,11 @@ async function hubView() {
         detail: device.app_version ? `Relay ${device.app_version}` : null,
       })))
       : rows(row({ symbol: "phone", title: "No iPhone paired", sub: "On the server, run relay-hub pair-device and enter the code in Relay." })),
-    sectionCaption("Coding agents"),
+    sectionCaption("AI apps"),
     rows(row({
-      symbol: "terminal",
-      title: "Claude Code and Codex",
-      sub: connected ? `${connected} connected` : "Install the Relay Hub plugin and its skill",
+      symbol: "link",
+      title: "Connect an AI app",
+      sub: connected ? `${connected} connected` : "Claude Code, Codex, Cursor, VS Code and any MCP app",
       href: "#/hub/agents",
     })),
     sectionCaption("Meal queue"),
@@ -844,7 +844,7 @@ async function hubView() {
   );
 }
 
-// Coding agents: install the plugin (MCP server and skill), then approve each agent's sign-in here.
+// Connect an AI app: install the Claude Code or Codex plugin, connect any MCP client, and approve OAuth sign-ins.
 
 function copyButton(text, what) {
   const button = h("button", { class: "row-action", type: "button", "aria-label": `Copy ${what}` }, icon("copy"), "Copy");
@@ -867,6 +867,10 @@ function command(commands, what) {
   return h("div", { class: "command" }, h("code", { text: shown }), copyButton(oneLine(commands), what));
 }
 
+function snippet(text, what) {
+  return h("div", { class: "command" }, h("code", { text }), copyButton(text, what));
+}
+
 function step(number, title, ...children) {
   return h("li", { class: "step" },
     h("span", { class: "step-number", "aria-hidden": "true", text: String(number) }),
@@ -885,14 +889,169 @@ function agentCard({ name, link, linkCaption, install, signIn }) {
       step(2, "Sign in", signIn)));
 }
 
-async function agentsView() {
+function mcpClientCard(info, requestedClient) {
+  const install = info.install;
+  const geminiCommand = [[`gemini mcp add --transport http --scope user ${info.plugin}`, info.mcp_url]];
+  const clients = [
+    {
+      key: "cursor",
+      tab: "Cursor",
+      name: "Cursor",
+      symbol: "terminal",
+      subtitle: "One-click install or ~/.cursor/mcp.json, signed in with OAuth.",
+      link: install.cursor.deeplink,
+      linkLabel: "Install in Cursor",
+      linkCaption: "Opens Cursor with relay-hub pre-filled. Confirm Install, then click Connect to sign in.",
+      steps: [
+        step(1, "Or add to ~/.cursor/mcp.json",
+          snippet(install.cursor.config, "the Cursor MCP configuration")),
+        step(2, "Sign in",
+          h("p", {}, "In Cursor Settings → Tools & MCP, click ", h("strong", { text: "Connect" }),
+            " next to ", h("code", { text: info.plugin }), ". Your browser opens this hub to approve it.")),
+      ],
+    },
+    {
+      key: "vscode",
+      tab: "VS Code",
+      name: "VS Code & GitHub Copilot",
+      symbol: "terminal",
+      subtitle: "One-click install or mcp.json, signed in with OAuth.",
+      link: install.vscode.deeplink,
+      linkLabel: "Install in VS Code",
+      linkCaption: "Opens VS Code to review and add the relay-hub MCP server.",
+      steps: [
+        step(1, "Or add to mcp.json",
+          h("p", {}, "Run ", h("strong", { text: "MCP: Open User Configuration" }),
+            " from the Command Palette (or edit ", h("code", { text: ".vscode/mcp.json" }), "):"),
+          snippet(install.vscode.config, "the VS Code MCP configuration")),
+        step(2, "Sign in",
+          h("p", { text: "Start the server or ask Copilot Chat to use a tool. VS Code prompts to sign in and opens this hub in your browser." })),
+      ],
+    },
+    {
+      key: "gemini_cli",
+      tab: "Gemini CLI",
+      name: "Gemini CLI",
+      symbol: "terminal",
+      subtitle: "Streamable HTTP via httpUrl, signed in with OAuth.",
+      steps: [
+        step(1, "Add from a terminal",
+          command(geminiCommand, "the Gemini CLI install command"),
+          h("p", {}, "Or add to ", h("code", { text: "~/.gemini/settings.json" }), ":"),
+          snippet(install.gemini_cli.config, "the Gemini CLI settings snippet")),
+        step(2, "Sign in",
+          h("p", {}, "In Gemini CLI, run ", h("code", { text: `/mcp auth ${info.plugin}` }),
+            ". Your browser opens this hub to approve it.")),
+      ],
+    },
+    {
+      key: "windsurf",
+      tab: "Windsurf",
+      name: "Windsurf",
+      symbol: "terminal",
+      subtitle: "Cascade MCP server via serverUrl, signed in with OAuth.",
+      steps: [
+        step(1, "Add to mcp_config.json",
+          h("p", {}, "In Cascade's MCP menu choose ", h("strong", { text: "Configure" }),
+            " (", h("code", { text: "~/.codeium/windsurf/mcp_config.json" }), "):"),
+          snippet(install.windsurf.config, "the Windsurf MCP configuration")),
+        step(2, "Sign in",
+          h("p", { text: "Refresh MCP servers in Cascade. Windsurf opens this hub in your browser to approve the connection." })),
+      ],
+    },
+    {
+      key: "claude_desktop",
+      tab: "Claude Desktop",
+      name: "Claude Desktop",
+      symbol: "browser",
+      subtitle: "Local bridge over your tailnet using mcp-remote (Node.js 18+).",
+      steps: [
+        step(1, "Add to claude_desktop_config.json",
+          h("p", {}, "Open ", h("strong", { text: "Settings → Developer → Edit Config" }),
+            " (", h("code", { text: "~/Library/Application Support/Claude/claude_desktop_config.json" }), " on macOS):"),
+          snippet(install.claude_desktop.config, "the Claude Desktop configuration")),
+        step(2, "Restart and sign in",
+          h("p", {}, "Quit and reopen Claude Desktop. ", h("code", { text: "mcp-remote" }),
+            " opens this hub in your browser to sign in. Cloud Connectors run on Anthropic's servers and cannot reach a private tailnet.")),
+      ],
+    },
+    {
+      key: "mcp_json",
+      tab: "Any MCP app",
+      name: "Any other MCP app",
+      symbol: "globe",
+      subtitle: "Standard mcpServers JSON for streamable HTTP clients with OAuth 2.1.",
+      steps: [
+        step(1, "Add the MCP server",
+          snippet(install.mcp_json.config, "the mcpServers JSON configuration")),
+        step(2, "Approve in your browser",
+          h("p", {}, "Relay Hub is its own OAuth 2.1 server (dynamic client registration and PKCE, ",
+            h("code", { text: "http://localhost" }), " or ", h("code", { text: "http://127.0.0.1" }),
+            " callbacks). When the app connects, approve it here.")),
+      ],
+    },
+  ];
+
+  const panel = h("div", { class: "agent-panel" });
+  const pills = h("div", { class: "client-pills", role: "group", "aria-label": "MCP app" });
+  const selectClient = (key, focusButton) => {
+    const chosen = clients.find((item) => item.key === key) || clients[0];
+    for (const button of pills.querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.client === chosen.key));
+    }
+    panel.replaceChildren(
+      h("div", { class: "agent-head" },
+        h("span", { class: "symbol" }, icon(chosen.symbol)),
+        h("div", {}, h("h3", { text: chosen.name }), h("p", { text: chosen.subtitle }))),
+      chosen.link ? h("a", { class: "glass-button compact", href: chosen.link }, icon("link"), chosen.linkLabel) : null,
+      chosen.linkCaption ? h("p", { class: "form-hint", text: chosen.linkCaption }) : null,
+      h("ol", { class: "steps" }, chosen.steps),
+    );
+    if (focusButton) pills.querySelector('[aria-pressed="true"]')?.focus();
+  };
+  for (const client of clients) {
+    pills.append(h("button", {
+      type: "button",
+      dataset: { client: client.key },
+      "aria-pressed": "false",
+      onClick: () => selectClient(client.key, true),
+    }, client.tab));
+  }
+  selectClient(requestedClient, false);
+  return h("section", { class: "card smoked agent", "aria-label": "Other MCP apps" }, pills, panel);
+}
+
+function bearerTokenCard(mcpUrl, plugin, tokenEnv, bearerConfig) {
+  const config = bearerConfig || JSON.stringify({
+    mcpServers: { [plugin]: { type: "http", url: mcpUrl, headers: { Authorization: `Bearer \${${tokenEnv}}` } } },
+  }, null, 2);
+  return h("section", { class: "card smoked agent", "aria-label": "Bearer token for clients without OAuth" },
+    h("div", { class: "agent-head" },
+      h("span", { class: "symbol" }, icon("lock")),
+      h("div", {},
+        h("h2", { text: "Clients without OAuth" }),
+        h("p", { text: "Use the static bearer token when an app cannot sign in through your browser." }))),
+    h("p", { class: "step-note" }, "Send ", h("code", { text: `Authorization: Bearer <${tokenEnv}>` }),
+      " to ", h("code", { text: mcpUrl }), ". The token is never shown on this page: read ",
+      h("code", { text: tokenEnv }), " from ", h("code", { text: "server/.env" }),
+      " (or ", h("code", { text: `${tokenEnv}_FILE` }), ") on your Relay Hub server, or create one during setup with ",
+      h("code", { text: "relay-hub generate-token" }), "."),
+    snippet(config, "the bearer-token MCP configuration"));
+}
+
+async function agentsView(params) {
   const info = await request("/web/api/agents");
   const back = ["#/hub", "Hub"];
-  const intro = "Ask Claude Code or Codex about your health data and let them log meals. The plugin has no secret in it: each agent signs in through this page, and you approve it.";
+  const intro = "Ask an AI app about your health data and let it log meals over MCP. Apps that sign in with OAuth keep no secret in their config: each one opens this page so you can approve it.";
+  const tokenEnv = info.token_env || "RELAY_HUB_MCP_TOKEN";
   if (!info.sign_in) {
+    const fallbackUrl = `${location.origin}/mcp`;
     return page(
-      hero("Coding agents", intro, back),
-      notice("warning", "Agent sign-in is off. Set RELAY_HUB_PUBLIC_URL on the server to this hub's address, such as https://hub.your-tailnet.ts.net:8443, and restart Relay Hub."));
+      hero("Connect an AI app", intro, back),
+      notice("warning", "OAuth sign-in and one-click install are off. Set RELAY_HUB_PUBLIC_URL on the server to this hub's address, such as https://hub.your-tailnet.ts.net:8443, and restart Relay Hub."),
+      sectionCaption("MCP server"),
+      rows(row({ symbol: "globe", title: "MCP server URL", sub: fallbackUrl, trailing: copyButton(fallbackUrl, "the MCP server URL") })),
+      bearerTokenCard(fallbackUrl, info.plugin || "relay-hub", tokenEnv, null));
   }
   const marketplace = info.marketplace_url;
   const claude = [[`claude plugin install ${info.plugin}`, `--marketplace ${marketplace}`]];
@@ -914,7 +1073,8 @@ async function agentsView() {
   };
 
   return page(
-    hero("Coding agents", intro, back),
+    hero("Connect an AI app", intro, back),
+    sectionCaption("Claude Code & Codex"),
     h("div", { class: "split agents" },
       agentCard({
         name: "Claude Code",
@@ -936,7 +1096,16 @@ async function agentsView() {
           h("p", { text: "Your browser opens this hub to approve it. The Codex app asks you to connect when you install from its Plugins page." }),
         ],
       })),
-    sectionCaption("Connected agents"),
+    sectionCaption("Other MCP apps"),
+    rows(row({
+      symbol: "globe",
+      title: "MCP server URL",
+      sub: `${info.mcp_url} · streamable HTTP with OAuth 2.1`,
+      trailing: copyButton(info.mcp_url, "the MCP server URL"),
+    })),
+    mcpClientCard(info, params?.get("client")),
+    bearerTokenCard(info.mcp_url, info.plugin, tokenEnv, info.install?.bearer_json?.config),
+    sectionCaption("Connected apps"),
     info.agents.length
       ? rows(info.agents.map((agent) => row({
         symbol: "terminal",
@@ -944,10 +1113,8 @@ async function agentsView() {
         sub: `Connected ${instant(agent.created_at, timeZone())} · last used ${ago(agent.last_used_at)}`,
         trailing: h("button", { class: "row-action", type: "button", onClick: () => disconnect(agent) }, "Disconnect"),
       })))
-      : rows(row({ symbol: "terminal", title: "No agent connected yet", sub: "Agents appear here once you approve their sign-in." })),
-    sectionCaption("Other MCP clients"),
-    rows(row({ symbol: "globe", title: "MCP address", sub: info.mcp_url, trailing: copyButton(info.mcp_url, "the MCP address") })),
-    caption("Any MCP client that signs in with OAuth can connect the same way. Clients without it can use the hub's MCP token from the server's .env file."),
+      : rows(row({ symbol: "terminal", title: "No app connected yet", sub: "Apps appear here once you approve their sign-in." })),
+    caption("Only devices on your tailnet can reach this hub, and OAuth sign-ins may only return to localhost on your own computer."),
   );
 }
 
@@ -959,14 +1126,14 @@ async function connectView(requestId) {
   } catch (error) {
     if (error instanceof SignedOut) throw error;
     return shell(h("h1", { text: "Sign-in expired" }), h("p", { text: error.message }),
-      h("a", { class: "glass-button wide", href: "#/hub/agents" }, "Coding agents"));
+      h("a", { class: "glass-button wide", href: "#/hub/agents" }, "Connect an AI app"));
   }
   const problem = h("p", { class: "form-error", role: "alert", hidden: true });
   const decide = async (allow) => {
     for (const button of buttons.querySelectorAll("button")) button.disabled = true;
     try {
       const { redirect } = await request(`/web/api/connect/${encodeURIComponent(requestId)}`, { allow });
-      status.textContent = allow ? `Approved. Returning you to ${details.name}…` : "Denied. Returning you to the agent…";
+      status.textContent = allow ? `Approved. Returning you to ${details.name}…` : "Denied. Returning you to the app…";
       status.hidden = false;
       // Back to the agent's own sign-in page on this computer, which finishes the sign-in.
       location.replace(redirect);
@@ -987,9 +1154,9 @@ async function connectView(requestId) {
       h("li", {}, icon("check"), "Read your health data: activity, sleep, workouts, body measurements and nutrition"),
       h("li", {}, icon("check"), "Log meals, which Relay then saves on your iPhone")),
     h("p", { class: "consent-detail" }, "It signs in on this computer, at ", h("code", { text: details.returns_to }),
-      ". Only allow it if you just started signing in from your agent."),
+      ". Only allow it if you just started signing in from your app."),
     problem, status, buttons,
-    h("p", { class: "consent-detail", text: "You can disconnect it at any time under Hub, Coding agents." }));
+    h("p", { class: "consent-detail", text: "You can disconnect it at any time under Hub, Connect an AI app." }));
 }
 
 async function signOut() {

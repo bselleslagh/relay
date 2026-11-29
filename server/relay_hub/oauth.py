@@ -85,12 +85,16 @@ class HubAuth(OAuthProvider):
         return OAuthClientInformationFull.model_validate_json(metadata) if metadata else None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        if not client_info.redirect_uris or not all(is_loopback(uri) for uri in client_info.redirect_uris):
+        # Desktop apps such as Cursor and VS Code register a loopback URI alongside web or custom-scheme fallbacks;
+        # keep only loopback URIs so the client can only ever return to the user's own computer.
+        loopback = [uri for uri in client_info.redirect_uris or [] if is_loopback(uri)]
+        if not loopback:
             raise RegistrationError(
                 "invalid_redirect_uri",
                 "Relay Hub signs in apps on your own computer only: use an http://localhost or http://127.0.0.1"
                 " redirect URI.",
             )
+        client_info.redirect_uris = loopback
         assert client_info.client_id is not None  # noqa: S101 - the SDK assigns it before calling us
         await run_in_threadpool(
             self.store.save_oauth_client,

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import base64
+import json
 import sqlite3
 from collections.abc import Iterator
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 from starlette.testclient import TestClient
@@ -212,3 +215,77 @@ def test_existing_database_gains_web_sign_in_and_keeps_devices(tmp_path) -> None
     assert store.query("SELECT kind FROM pairing_codes")[0][0] == "device"
     assert store.query("PRAGMA user_version")[0][0] == SCHEMA_VERSION
     assert store.list_web_sessions() == []
+
+
+def test_agents_api_builds_mcp_install_links_and_configs_without_exposing_token(tmp_path) -> None:
+    public = "https://hub.tailnet.ts.net:8443"
+    mcp_url = f"{public}/mcp"
+    settings = Settings(
+        database=tmp_path / "hub.sqlite3",
+        mcp_token=MCP_TOKEN,
+        timezone="Europe/Brussels",
+        public_url=public,
+    )
+    store = Store(settings.database)
+    with TestClient(create_app(settings, store), base_url=public) as client:
+        assert client.get("/web/api/agents").status_code == 401
+        sign_in(client, store)
+        response = client.get("/web/api/agents")
+        assert response.status_code == 200
+        assert MCP_TOKEN not in response.text
+        info = response.json()
+
+    assert info["sign_in"] is True
+    assert info["mcp_url"] == mcp_url
+    assert info["marketplace_url"] == f"{public}/agents.git"
+    assert info["token_env"] == "RELAY_HUB_MCP_TOKEN"
+
+    install = info["install"]
+    cursor_link = urlsplit(install["cursor"]["deeplink"])
+    assert (cursor_link.scheme, cursor_link.netloc, cursor_link.path) == (
+        "cursor",
+        "anysphere.cursor-deeplink",
+        "/mcp/install",
+    )
+    cursor_params = parse_qs(cursor_link.query)
+    assert cursor_params["name"] == ["relay-hub"]
+    assert json.loads(base64.b64decode(cursor_params["config"][0])) == {"url": mcp_url}
+    assert json.loads(install["cursor"]["config"]) == {"mcpServers": {"relay-hub": {"url": mcp_url}}}
+
+    vscode_link = install["vscode"]["deeplink"]
+    assert vscode_link.startswith("vscode:mcp/install?")
+    assert json.loads(unquote(vscode_link.removeprefix("vscode:mcp/install?"))) == {
+        "name": "relay-hub",
+        "type": "http",
+        "url": mcp_url,
+    }
+    assert json.loads(install["vscode"]["config"]) == {"servers": {"relay-hub": {"type": "http", "url": mcp_url}}}
+
+    assert install["gemini_cli"]["command"] == f"gemini mcp add --transport http --scope user relay-hub {mcp_url}"
+    assert json.loads(install["gemini_cli"]["config"]) == {"mcpServers": {"relay-hub": {"httpUrl": mcp_url}}}
+    assert json.loads(install["windsurf"]["config"]) == {"mcpServers": {"relay-hub": {"serverUrl": mcp_url}}}
+    assert json.loads(install["claude_desktop"]["config"]) == {
+        "mcpServers": {"relay-hub": {"command": "npx", "args": ["-y", "mcp-remote", mcp_url]}}
+    }
+    assert json.loads(install["mcp_json"]["config"]) == {"mcpServers": {"relay-hub": {"type": "http", "url": mcp_url}}}
+    assert json.loads(install["bearer_json"]["config"]) == {
+        "mcpServers": {
+            "relay-hub": {
+                "type": "http",
+                "url": mcp_url,
+                "headers": {"Authorization": "Bearer ${RELAY_HUB_MCP_TOKEN}"},
+            }
+        }
+    }
+
+
+def test_agents_api_without_public_url_omits_oauth_install_and_hides_token(browser: TestClient, store: Store) -> None:
+    sign_in(browser, store)
+    response = browser.get("/web/api/agents")
+    assert response.status_code == 200
+    assert MCP_TOKEN not in response.text
+    info = response.json()
+    assert info["sign_in"] is False
+    assert info["mcp_url"] is None
+    assert info["install"] is None
+    assert info["token_env"] == "RELAY_HUB_MCP_TOKEN"

@@ -1,8 +1,8 @@
 """Web UI: a private dashboard for the data Relay uploaded, signed in with a one-time code.
 
 The browser calls the same tools as an MCP client, so the web UI and an assistant always see the same numbers and
-meals logged in either place follow the same rules. It is also where the user approves coding agents that sign in
-with OAuth, and disconnects them.
+meals logged in either place follow the same rules. It is also where the user connects MCP apps, approves their OAuth
+sign-in, and disconnects them.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from . import __version__
-from .agents import MARKETPLACE, PLUGIN, REPOSITORY
+from .agents import MARKETPLACE, PLUGIN, REPOSITORY, TOKEN_ENV, mcp_install
 from .config import Settings
 from .device_api import read_json
 from .oauth import HubAuth
@@ -207,7 +207,7 @@ def register_web_routes(mcp: FastMCP, store: Store, settings: Settings) -> None:
             return failure(400, str(exc))
         return JSONResponse(result.structured_content, headers=NO_STORE)
 
-    # Coding agents
+    # Connected AI apps and MCP install details
 
     @mcp.custom_route("/web/api/agents", methods=["GET"], include_in_schema=False)
     async def agents(request: Request) -> Response:
@@ -215,13 +215,16 @@ def register_web_routes(mcp: FastMCP, store: Store, settings: Settings) -> None:
             return failure(401, "Sign in again.")
         grants = await run_in_threadpool(store.list_agent_grants)
         url = settings.public_url
+        mcp_url = f"{url}/mcp" if url else None
         return JSONResponse(
             {
                 "sign_in": oauth is not None,
-                "mcp_url": f"{url}/mcp" if url else None,
+                "mcp_url": mcp_url,
                 "marketplace_url": f"{url}{REPOSITORY}" if url else None,
                 "plugin": PLUGIN,
                 "marketplace": MARKETPLACE,
+                "token_env": TOKEN_ENV,
+                "install": mcp_install(mcp_url) if mcp_url else None,
                 "agents": [
                     {key: grant[key] for key in ("id", "name", "created_at", "last_used_at")} for grant in grants
                 ],

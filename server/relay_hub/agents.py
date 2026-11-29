@@ -8,6 +8,7 @@ fixed commit metadata, so it only changes when its content does.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import zlib
@@ -15,6 +16,7 @@ from importlib import resources
 from importlib.resources.abc import Traversable
 from io import BytesIO
 from typing import Any
+from urllib.parse import quote
 
 from dulwich.errors import GitProtocolError
 from dulwich.index import commit_tree
@@ -33,6 +35,7 @@ PLUGIN = "relay-hub"
 MARKETPLACE = "relay-hub"
 SKILL = "health"
 REPOSITORY = "/agents.git"
+TOKEN_ENV = "RELAY_HUB_MCP_TOKEN"  # noqa: S105 - environment variable name, never the secret itself
 DESCRIPTION = (
     "Ask about your activity, sleep, workouts, body measurements and nutrition, and log meals that Relay saves on "
     "your iPhone. Served by your own Relay Hub."
@@ -45,6 +48,61 @@ NO_CACHE = {"Cache-Control": "no-cache, max-age=0, must-revalidate", "Pragma": "
 
 def _json(value: Any) -> bytes:
     return (json.dumps(value, indent=2) + "\n").encode()
+
+
+def _pretty(value: Any) -> str:
+    return json.dumps(value, indent=2)
+
+
+def bearer_config(mcp_url: str) -> str:
+    """Example mcpServers JSON using an environment-variable placeholder, never the hub's actual token."""
+    return _pretty(
+        {
+            "mcpServers": {
+                PLUGIN: {
+                    "type": "http",
+                    "url": mcp_url,
+                    "headers": {"Authorization": f"Bearer ${{{TOKEN_ENV}}}"},
+                }
+            }
+        }
+    )
+
+
+def mcp_install(mcp_url: str) -> dict[str, Any]:
+    """One-click deep links and ready-to-copy configurations for MCP apps connecting to mcp_url."""
+    cursor_server = {"url": mcp_url}
+    cursor_b64 = base64.b64encode(json.dumps(cursor_server, separators=(",", ":")).encode()).decode()
+    vscode_payload = json.dumps({"name": PLUGIN, "type": "http", "url": mcp_url}, separators=(",", ":"))
+    return {
+        "cursor": {
+            "deeplink": (
+                f"cursor://anysphere.cursor-deeplink/mcp/install"
+                f"?name={quote(PLUGIN, safe='')}&config={quote(cursor_b64, safe='')}"
+            ),
+            "config": _pretty({"mcpServers": {PLUGIN: cursor_server}}),
+        },
+        "vscode": {
+            "deeplink": f"vscode:mcp/install?{quote(vscode_payload, safe='')}",
+            "config": _pretty({"servers": {PLUGIN: {"type": "http", "url": mcp_url}}}),
+        },
+        "gemini_cli": {
+            "command": f"gemini mcp add --transport http --scope user {PLUGIN} {mcp_url}",
+            "config": _pretty({"mcpServers": {PLUGIN: {"httpUrl": mcp_url}}}),
+        },
+        "windsurf": {
+            "config": _pretty({"mcpServers": {PLUGIN: {"serverUrl": mcp_url}}}),
+        },
+        "claude_desktop": {
+            "config": _pretty({"mcpServers": {PLUGIN: {"command": "npx", "args": ["-y", "mcp-remote", mcp_url]}}}),
+        },
+        "mcp_json": {
+            "config": _pretty({"mcpServers": {PLUGIN: {"type": "http", "url": mcp_url}}}),
+        },
+        "bearer_json": {
+            "config": bearer_config(mcp_url),
+        },
+    }
 
 
 def _walk(folder: Traversable, prefix: str) -> dict[str, bytes]:

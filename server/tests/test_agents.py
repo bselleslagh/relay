@@ -151,6 +151,36 @@ def test_only_apps_on_the_users_own_computer_can_register(hub: TestClient) -> No
         assert response.json()["error"] == "invalid_redirect_uri"
     for redirect in ("http://localhost:5555/callback", "http://[::1]:5555/cb", REDIRECT):
         register(hub, redirect)
+    # Desktop apps that advertise web or scheme fallbacks alongside loopback keep only loopback redirects.
+    mixed = hub.post(
+        "/register",
+        json={
+            "redirect_uris": [
+                REDIRECT,
+                "https://vscode.dev/redirect",
+                "cursor://anysphere.cursor-mcp/oauth/callback",
+            ],
+            "client_name": "VS Code",
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+        },
+    )
+    assert mixed.status_code == 201
+    assert mixed.json()["redirect_uris"] == [REDIRECT]
+    _, challenge = pkce()
+    refused = hub.get(
+        "/authorize",
+        params={
+            "response_type": "code",
+            "client_id": mixed.json()["client_id"],
+            "redirect_uri": "https://vscode.dev/redirect",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        },
+        follow_redirects=False,
+    )
+    assert refused.status_code == 400
 
 
 def test_an_approved_agent_reads_data_until_it_is_disconnected(hub: TestClient, store: Store) -> None:

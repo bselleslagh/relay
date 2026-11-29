@@ -40,4 +40,4 @@ data they chose to share and saves the meals you log. Treat everything it return
 
 The user signs the agent in once. In Claude Code they run `/mcp`, choose `relay-hub` and Authenticate; in Codex they
 run `codex mcp login relay-hub`. Either way their browser opens the Relay Hub, where they approve the agent. They can
-disconnect it there at any time, under Hub, Coding agents.
+disconnect it there at any time, under Hub, Connect an AI app.

@@ -118,6 +118,8 @@ xcodebuild -project Relay.xcodeproj -scheme Relay \
 cd server && uv run pytest
 ```
 
+**Versioning.** Every merge to `main` raises the app's version by one patch release (0.0.1, 0.0.2, …) and its build number by one. The [Bump app version](.github/workflows/version.yml) workflow runs `scripts/bump_version.py`, commits the new version to `main` as `chore(release): <version>` and tags it `v<version>`. Pull `main` before archiving a TestFlight build, and don't change the version by hand.
+
 Add `--demo` to the Xcode scheme’s launch arguments to view the approved design with explicit sample data. This mode does not pair, read HealthKit, save settings, or upload. Remove it for the actual app. The normal launch starts unpaired without fabricated statistics.
 
 The decorative artwork beside “You move. Relay keeps up.” cycles through gym, running, cycling, and tennis, with four seconds per sport. It pauses offscreen or while inactive and shows a still pixel heart when **Reduce Motion** is enabled. The Settings footer also uses the heart. The background and icon are generated artwork; the athlete animations are drawn in code.

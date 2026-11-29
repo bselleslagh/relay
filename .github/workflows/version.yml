@@ -1,5 +1,5 @@
-# Every merge to main raises the app's patch version and build number by one (0.0.1, 0.0.2, ...),
-# commits the change to main and tags it, so the next TestFlight build carries a new version.
+# Every merge to main sets the app's version to 0.0.N, where N counts the changes merged since versioning started
+# (see scripts/bump_version.py), then commits the new version to main and tags it v0.0.N.
 name: Bump app version
 
 on:
@@ -9,30 +9,43 @@ on:
 permissions:
   contents: write
 
-# One bump at a time, so two quick merges each get their own version.
+# One run at a time. GitHub may drop a waiting run when a newer one queues; that is fine, because the version is
+# counted from main's history, so the next run catches up.
 concurrency:
   group: bump-app-version
   cancel-in-progress: false
 
 jobs:
   bump:
-    # The bump commit itself is pushed with GITHUB_TOKEN, which starts no new run; this check is a second guard.
+    # The release commit is pushed with GITHUB_TOKEN, which starts no new run; this check is a second guard.
     if: ${{ !startsWith(github.event.head_commit.message, 'chore(release):') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          # The latest main, not the pushed commit, so a run that waited behind another starts from its bump.
           ref: main
-      - name: Bump version
-        id: bump
-        run: echo "version=$(python3 scripts/bump_version.py)" >> "$GITHUB_OUTPUT"
-      - name: Commit and tag
-        env:
-          VERSION: ${{ steps.bump.outputs.version }}
+          fetch-depth: 0
+      - name: Set version, commit and tag
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "chore(release): $VERSION [skip ci]"
-          git tag "v$VERSION"
-          git push origin HEAD:main "v$VERSION"
+          for attempt in 1 2 3 4 5; do
+            git fetch --quiet --tags origin main
+            git reset --quiet --hard origin/main
+            version=$(python3 scripts/bump_version.py)
+            if git diff --quiet; then
+              echo "main is already at $version"
+              exit 0
+            fi
+            git commit --quiet -am "chore(release): $version [skip ci]"
+            git tag "v$version"
+            # Branch and tag land together or not at all; if another merge got in first, start again from it.
+            if git push --atomic origin HEAD:main "refs/tags/v$version"; then
+              echo "Released $version"
+              exit 0
+            fi
+            git tag -d "v$version"
+            sleep $((attempt * 5))
+          done
+          echo "Could not push the new version after 5 attempts" >&2
+          exit 1

@@ -17,3 +17,4 @@ design/
 *.mobileprovision
 *.p12
 *.xcresult/
+__pycache__/

@@ -5,6 +5,11 @@ name: Bump app version
 on:
   push:
     branches: [main]
+  # Also on a merged pull request: GitHub skips push runs when the merge message contains [skip ci]. This runs the
+  # repository's own workflow from main and never checks out the pull request's code.
+  pull_request_target:
+    types: [closed]
+    branches: [main]
 
 permissions:
   contents: write
@@ -17,8 +22,8 @@ concurrency:
 
 jobs:
   bump:
-    # The release commit is pushed with GITHUB_TOKEN, which starts no new run; this check is a second guard.
-    if: ${{ !startsWith(github.event.head_commit.message, 'chore(release):') }}
+    # The release commit is pushed with GITHUB_TOKEN, which starts no new run. A run with nothing to change exits.
+    if: ${{ github.event_name == 'push' || github.event.pull_request.merged }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -23,7 +23,8 @@ PBXPROJ = ROOT / "Relay.xcodeproj" / "project.pbxproj"
 
 # main's last commit before automatic versioning; changes after it are counted.
 BASE = "43c1d61ddd894efce691ffb252dd22f2f770572a"
-RELEASE_PREFIX = "chore(release):"
+RELEASE_AUTHOR = "github-actions[bot]"
+RELEASE_SUBJECT = re.compile(r"chore\(release\): \d+\.\d+\.\d+ \[skip ci\]")
 BUILD_OFFSET = 2
 
 YML_VERSION = re.compile(r"(MARKETING_VERSION: ')\d+\.\d+\.\d+(')")
@@ -34,13 +35,18 @@ PBX_BUILD = re.compile(r"(CURRENT_PROJECT_VERSION = )\d+(;)")
 
 def merged_changes() -> int:
     subjects = subprocess.run(
-        ["git", "log", "--first-parent", "--format=%s", f"{BASE}..HEAD"],
+        ["git", "log", "--first-parent", "--format=%an%x00%s", f"{BASE}..HEAD"],
         cwd=ROOT,
         check=True,
         capture_output=True,
         text=True,
     ).stdout.splitlines()
-    return sum(1 for subject in subjects if not subject.startswith(RELEASE_PREFIX))
+    releases = 0
+    for line in subjects:
+        author, subject = line.split("\0", 1)
+        if author == RELEASE_AUTHOR and RELEASE_SUBJECT.fullmatch(subject):
+            releases += 1
+    return len(subjects) - releases
 
 
 def replace(pattern: re.Pattern[str], text: str, new: str, path: Path, expected: int) -> str:

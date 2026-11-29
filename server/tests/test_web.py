@@ -268,15 +268,6 @@ def test_agents_api_builds_mcp_install_links_and_configs_without_exposing_token(
         "mcpServers": {"relay-hub": {"command": "npx", "args": ["-y", "mcp-remote", mcp_url]}}
     }
     assert json.loads(install["mcp_json"]["config"]) == {"mcpServers": {"relay-hub": {"type": "http", "url": mcp_url}}}
-    assert json.loads(install["bearer_json"]["config"]) == {
-        "mcpServers": {
-            "relay-hub": {
-                "type": "http",
-                "url": mcp_url,
-                "headers": {"Authorization": "Bearer ${RELAY_HUB_MCP_TOKEN}"},
-            }
-        }
-    }
 
 
 def test_agents_api_without_public_url_omits_oauth_install_and_hides_token(browser: TestClient, store: Store) -> None:

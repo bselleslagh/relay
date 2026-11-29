@@ -109,11 +109,11 @@ Then sign in once: in Claude Code run `/mcp`, choose `relay-hub` and pick Authen
 
 On **Hub → Connect an AI app**, **Other MCP apps** provides the hub's `/mcp` URL with a copy button and ready-to-use setup for clients that sign in with OAuth:
 
-- **Cursor:** one-click `cursor://anysphere.cursor-deeplink/mcp/install?...` button or `~/.cursor/mcp.json` (`url`).
-- **VS Code & GitHub Copilot:** one-click `vscode:mcp/install?...` button or `mcp.json` (`servers` with `"type": "http"` and `url`).
+- **Cursor:** one-click `cursor://anysphere.cursor-deeplink/mcp/install?...` button or `~/.cursor/mcp.json` (`url`). Cursor may send its web callback instead of its `localhost` one, which the hub refuses; if sign-in fails, use the token with `${env:RELAY_HUB_MCP_TOKEN}`.
+- **VS Code:** one-click `vscode:mcp/install?...` button or `mcp.json` (`servers` with `"type": "http"` and `url`). The Copilot CLI reads `~/.copilot/mcp-config.json` instead; use the standard block there.
 - **Gemini CLI:** `gemini mcp add --transport http --scope user relay-hub <hub>/mcp` or `~/.gemini/settings.json` (`httpUrl`), then `/mcp auth relay-hub`.
-- **Windsurf:** `~/.codeium/windsurf/mcp_config.json` (`serverUrl`).
-- **Claude Desktop:** `claude_desktop_config.json` with `npx -y mcp-remote <hub>/mcp` so the connection and loopback OAuth callback stay on your tailnet computer rather than Anthropic's cloud servers.
+- **Windsurf:** the file that Cascade's **Open MCP config file** opens (`serverUrl`).
+- **Claude Desktop:** `claude_desktop_config.json` with `npx -y mcp-remote <hub>/mcp` (Node.js 20.18 or later) so the connection and loopback OAuth callback stay on your tailnet computer rather than Anthropic's cloud servers.
 - **Any other MCP app:** a standard `mcpServers` JSON block (`"type": "http"`, `url`).
 
 ### Any MCP client, with the token

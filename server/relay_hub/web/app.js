@@ -891,7 +891,6 @@ function agentCard({ name, link, linkCaption, install, signIn }) {
 
 function mcpClientCard(info, requestedClient) {
   const install = info.install;
-  const geminiCommand = [[`gemini mcp add --transport http --scope user ${info.plugin}`, info.mcp_url]];
   const clients = [
     {
       key: "cursor",
@@ -907,13 +906,14 @@ function mcpClientCard(info, requestedClient) {
           snippet(install.cursor.config, "the Cursor MCP configuration")),
         step(2, "Sign in",
           h("p", {}, "In Cursor Settings → Tools & MCP, click ", h("strong", { text: "Connect" }),
-            " next to ", h("code", { text: info.plugin }), ". Your browser opens this hub to approve it.")),
+            " next to ", h("code", { text: info.plugin }), ". Your browser opens this hub to approve it."),
+          h("p", { class: "step-note", text: "If the sign-in never comes back to Cursor, connect it with the token instead, under Clients without OAuth." })),
       ],
     },
     {
       key: "vscode",
       tab: "VS Code",
-      name: "VS Code & GitHub Copilot",
+      name: "VS Code",
       symbol: "terminal",
       subtitle: "One-click install or mcp.json, signed in with OAuth.",
       link: install.vscode.deeplink,
@@ -925,7 +925,9 @@ function mcpClientCard(info, requestedClient) {
             " from the Command Palette (or edit ", h("code", { text: ".vscode/mcp.json" }), "):"),
           snippet(install.vscode.config, "the VS Code MCP configuration")),
         step(2, "Sign in",
-          h("p", { text: "Start the server or ask Copilot Chat to use a tool. VS Code prompts to sign in and opens this hub in your browser." })),
+          h("p", { text: "Start relay-hub from the MCP servers list. VS Code prompts to sign in and opens this hub in your browser." }),
+          h("p", { class: "step-note" }, "This is VS Code's own MCP configuration. The Copilot CLI reads ",
+            h("code", { text: "~/.copilot/mcp-config.json" }), " instead: use the Any MCP app snippet there.")),
       ],
     },
     {
@@ -936,7 +938,7 @@ function mcpClientCard(info, requestedClient) {
       subtitle: "Streamable HTTP via httpUrl, signed in with OAuth.",
       steps: [
         step(1, "Add from a terminal",
-          command(geminiCommand, "the Gemini CLI install command"),
+          command([[install.gemini_cli.command]], "the Gemini CLI install command"),
           h("p", {}, "Or add to ", h("code", { text: "~/.gemini/settings.json" }), ":"),
           snippet(install.gemini_cli.config, "the Gemini CLI settings snippet")),
         step(2, "Sign in",
@@ -952,8 +954,8 @@ function mcpClientCard(info, requestedClient) {
       subtitle: "Cascade MCP server via serverUrl, signed in with OAuth.",
       steps: [
         step(1, "Add to mcp_config.json",
-          h("p", {}, "In Cascade's MCP menu choose ", h("strong", { text: "Configure" }),
-            " (", h("code", { text: "~/.codeium/windsurf/mcp_config.json" }), "):"),
+          h("p", {}, "In Cascade's MCP panel, choose ", h("strong", { text: "Open MCP config file" }),
+            " and add this to the file it opens:"),
           snippet(install.windsurf.config, "the Windsurf MCP configuration")),
         step(2, "Sign in",
           h("p", { text: "Refresh MCP servers in Cascade. Windsurf opens this hub in your browser to approve the connection." })),
@@ -964,7 +966,7 @@ function mcpClientCard(info, requestedClient) {
       tab: "Claude Desktop",
       name: "Claude Desktop",
       symbol: "browser",
-      subtitle: "Local bridge over your tailnet using mcp-remote (Node.js 18+).",
+      subtitle: "Local bridge over your tailnet using mcp-remote (Node.js 20.18 or later).",
       steps: [
         step(1, "Add to claude_desktop_config.json",
           h("p", {}, "Open ", h("strong", { text: "Settings → Developer → Edit Config" }),
@@ -999,14 +1001,14 @@ function mcpClientCard(info, requestedClient) {
     for (const button of pills.querySelectorAll("button")) {
       button.setAttribute("aria-pressed", String(button.dataset.client === chosen.key));
     }
-    panel.replaceChildren(
+    panel.replaceChildren(...[
       h("div", { class: "agent-head" },
         h("span", { class: "symbol" }, icon(chosen.symbol)),
         h("div", {}, h("h3", { text: chosen.name }), h("p", { text: chosen.subtitle }))),
       chosen.link ? h("a", { class: "glass-button compact", href: chosen.link }, icon("link"), chosen.linkLabel) : null,
       chosen.linkCaption ? h("p", { class: "form-hint", text: chosen.linkCaption }) : null,
       h("ol", { class: "steps" }, chosen.steps),
-    );
+    ].filter(Boolean));
     if (focusButton) pills.querySelector('[aria-pressed="true"]')?.focus();
   };
   for (const client of clients) {
@@ -1021,10 +1023,7 @@ function mcpClientCard(info, requestedClient) {
   return h("section", { class: "card smoked agent", "aria-label": "Other MCP apps" }, pills, panel);
 }
 
-function bearerTokenCard(mcpUrl, plugin, tokenEnv, bearerConfig) {
-  const config = bearerConfig || JSON.stringify({
-    mcpServers: { [plugin]: { type: "http", url: mcpUrl, headers: { Authorization: `Bearer \${${tokenEnv}}` } } },
-  }, null, 2);
+function bearerTokenCard(mcpUrl, tokenEnv) {
   return h("section", { class: "card smoked agent", "aria-label": "Bearer token for clients without OAuth" },
     h("div", { class: "agent-head" },
       h("span", { class: "symbol" }, icon("lock")),
@@ -1036,7 +1035,9 @@ function bearerTokenCard(mcpUrl, plugin, tokenEnv, bearerConfig) {
       h("code", { text: tokenEnv }), " from ", h("code", { text: "server/.env" }),
       " (or ", h("code", { text: `${tokenEnv}_FILE` }), ") on your Relay Hub server, or create one during setup with ",
       h("code", { text: "relay-hub generate-token" }), "."),
-    snippet(config, "the bearer-token MCP configuration"));
+    h("p", { class: "step-note" }, "To keep the token out of a config file, put it in an environment variable. Claude Code reads it as ",
+      h("code", { text: `\${${tokenEnv}}` }), ", Cursor and Windsurf as ", h("code", { text: `\${env:${tokenEnv}}` }),
+      ". Other apps need the value itself."));
 }
 
 async function agentsView(params) {
@@ -1051,7 +1052,7 @@ async function agentsView(params) {
       notice("warning", "OAuth sign-in and one-click install are off. Set RELAY_HUB_PUBLIC_URL on the server to this hub's address, such as https://hub.your-tailnet.ts.net:8443, and restart Relay Hub."),
       sectionCaption("MCP server"),
       rows(row({ symbol: "globe", title: "MCP server URL", sub: fallbackUrl, trailing: copyButton(fallbackUrl, "the MCP server URL") })),
-      bearerTokenCard(fallbackUrl, info.plugin || "relay-hub", tokenEnv, null));
+      bearerTokenCard(fallbackUrl, tokenEnv));
   }
   const marketplace = info.marketplace_url;
   const claude = [[`claude plugin install ${info.plugin}`, `--marketplace ${marketplace}`]];
@@ -1104,7 +1105,7 @@ async function agentsView(params) {
       trailing: copyButton(info.mcp_url, "the MCP server URL"),
     })),
     mcpClientCard(info, params?.get("client")),
-    bearerTokenCard(info.mcp_url, info.plugin, tokenEnv, info.install?.bearer_json?.config),
+    bearerTokenCard(info.mcp_url, tokenEnv),
     sectionCaption("Connected apps"),
     info.agents.length
       ? rows(info.agents.map((agent) => row({

@@ -54,21 +54,6 @@ def _pretty(value: Any) -> str:
     return json.dumps(value, indent=2)
 
 
-def bearer_config(mcp_url: str) -> str:
-    """Example mcpServers JSON using an environment-variable placeholder, never the hub's actual token."""
-    return _pretty(
-        {
-            "mcpServers": {
-                PLUGIN: {
-                    "type": "http",
-                    "url": mcp_url,
-                    "headers": {"Authorization": f"Bearer ${{{TOKEN_ENV}}}"},
-                }
-            }
-        }
-    )
-
-
 def mcp_install(mcp_url: str) -> dict[str, Any]:
     """One-click deep links and ready-to-copy configurations for MCP apps connecting to mcp_url."""
     cursor_server = {"url": mcp_url}
@@ -98,9 +83,6 @@ def mcp_install(mcp_url: str) -> dict[str, Any]:
         },
         "mcp_json": {
             "config": _pretty({"mcpServers": {PLUGIN: {"type": "http", "url": mcp_url}}}),
-        },
-        "bearer_json": {
-            "config": bearer_config(mcp_url),
         },
     }
 

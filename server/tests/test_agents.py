@@ -157,10 +157,9 @@ def test_only_apps_on_the_users_own_computer_can_register(hub: TestClient) -> No
         json={
             "redirect_uris": [
                 REDIRECT,
-                "https://vscode.dev/redirect",
-                "cursor://anysphere.cursor-mcp/oauth/callback",
+                "https://www.cursor.com/agents/mcp/oauth/callback",
             ],
-            "client_name": "VS Code",
+            "client_name": "Cursor",
             "token_endpoint_auth_method": "none",
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
@@ -174,7 +173,7 @@ def test_only_apps_on_the_users_own_computer_can_register(hub: TestClient) -> No
         params={
             "response_type": "code",
             "client_id": mixed.json()["client_id"],
-            "redirect_uri": "https://vscode.dev/redirect",
+            "redirect_uri": "https://www.cursor.com/agents/mcp/oauth/callback",
             "code_challenge": challenge,
             "code_challenge_method": "S256",
         },

@@ -4,6 +4,10 @@ Relay reads 121 HealthKit quantity types, sleep stages, mindful sessions, stand 
 
 Apple Health only returns records you allow. Empty results can mean no data or no access.
 
+## Open Wearables compatibility
+
+When connected to Open Wearables, Relay uses the original 71-type quantity catalog in `Relay/Health/WearablesCatalog.json`, plus sleep stages and workouts. This preserves the existing units and upload format. Nutrition, additional category types, daily-statistics uploads and meal writes are Relay Hub features. Open Wearables deletions are journaled locally and cannot be mirrored through its upload API. The quantity table below describes Relay Hub coverage.
+
 ## Quantity types
 
 | HealthKit type | Group | Unit sent | Daily statistic |

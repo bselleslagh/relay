@@ -3,15 +3,25 @@
 The iOS suite covers:
 
 - HTTPS-only hub addresses, pairing-code validation and the Relay Hub client: health check, pairing, token handling, type registration, uploads, the write queue, revocation and refusal messages.
-- Protected checkpoints isolated by hub and device, removal of earlier-version checkpoints, and tolerant decoding.
+- Protected checkpoints isolated by backend, server and account/device, preservation of earlier-version checkpoints, and tolerant decoding.
 - History windows and rescans, the anchor and statistics-day commit order, and deletion-only batches.
 - The generated catalog (units, aggregation styles, percentages), type registration, quantity, category and dietary payloads, invalid numeric values, the meal-to-HealthKit mapping and error classification.
 
-UI tests cover onboarding, navigation, meal logging and accessibility text sizes.
+UI tests cover server choice, onboarding, navigation, backend-specific meal logging and accessibility text sizes.
 
 Test API responses are synthetic URLProtocol fixtures and are never sent to a real server. Test results, device logs and health-data snapshots are intentionally excluded from this repository.
 
-## Latest verification
+## Dual-server compatibility verification — 10 November 2026
+
+The current changes restore Open Wearables invitation pairing, token refresh, original payloads and the original 71-type quantity catalog alongside Relay Hub. Upgrade tests use injected credential stores and temporary checkpoint directories; they never access personal credentials or records.
+
+On the Omarchy Linux server, nine compatibility tests passed using Swift 6.2: original credential decoding, backend selection, unsent checkpoint round-tripping, accepted-only anchor advancement, deletion journals, rejected receipts, pairing and token-refresh retries. The portable run compiled the actual Foundation model, receipt and pending-delivery sources. Network tests used the actual Open Wearables client with FoundationNetworking, an unused Keychain stub, and the two iOS-only URLSession configuration assignments omitted. All network responses were synthetic URLProtocol fixtures and the test container had networking disabled.
+
+All app and test Swift files passed syntax parsing. The Xcode project includes the restored client, payload adapter, catalog resource and regression tests. The restored catalog is byte-identical to the original catalog in `eccb1f0`.
+
+The complete iOS build, HealthKit/Keychain upgrade tests and UI tests **have not run for this change**: Xcode is unavailable on this Linux machine. Before releasing, ask me to run those checks in an authorized Mac build location, using the same bundle identifier to test a real upgrade. The existing Mac checkout and deployed Hub were not changed for this app-only work.
+
+## Previous iOS and server verification
 
 The public configuration built without warnings and passed all 35 iOS tests on iPhone 17 Pro Simulator with Xcode 27: 31 unit/integration tests and four UI tests. Tests used the example bundle identifier and did not contact a real server.
 

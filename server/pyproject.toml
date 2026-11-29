@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.13"
 license = "MIT"
 dependencies = [
+    "dulwich>=0.24",
     "fastmcp>=3.4,<4",
     "pydantic>=2.11,<3",
     "uvicorn>=0.35,<1",

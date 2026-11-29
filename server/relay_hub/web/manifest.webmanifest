@@ -1,0 +1,11 @@
+{
+  "name": "Relay Hub",
+  "short_name": "Relay Hub",
+  "description": "Your health data, on your server.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#061316",
+  "theme_color": "#061316",
+  "icons": [{ "src": "/web/icon.png", "sizes": "192x192", "type": "image/png" }]
+}

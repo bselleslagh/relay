@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A01400000000000000000001 /* CompatibilityCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01400000000000000000002 /* CompatibilityCoreTests.swift */; };
+		A01300000000000000000001 /* WearablesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01300000000000000000002 /* WearablesTests.swift */; };
+		A01200000000000000000001 /* WearablesPayloadBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01200000000000000000002 /* WearablesPayloadBuilder.swift */; };
+		A01100000000000000000001 /* WearablesClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01100000000000000000002 /* WearablesClient.swift */; };
+		A01100000000000000000003 /* WearablesCatalog.json in Resources */ = {isa = PBXBuildFile; fileRef = A01100000000000000000004 /* WearablesCatalog.json */; };
 		0384DE490B4DAFEA6E35F216 /* PendingDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF9E7AE8E7C5A0C9F67AC603 /* PendingDelivery.swift */; };
 		30A12DEEFA90853D6F04588D /* HubTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B08EF665586A0DB3CDEE572 /* HubTests.swift */; };
 		32F0A43CF259F78AB0D300A3 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B3BEE3BA4199277F220DCD0 /* Models.swift */; };
@@ -52,6 +57,11 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		A01400000000000000000002 /* CompatibilityCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompatibilityCoreTests.swift; sourceTree = "<group>"; };
+		A01300000000000000000002 /* WearablesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WearablesTests.swift; sourceTree = "<group>"; };
+		A01200000000000000000002 /* WearablesPayloadBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WearablesPayloadBuilder.swift; sourceTree = "<group>"; };
+		A01100000000000000000002 /* WearablesClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WearablesClient.swift; sourceTree = "<group>"; };
+		A01100000000000000000004 /* WearablesCatalog.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = WearablesCatalog.json; sourceTree = "<group>"; };
 		0E4BE5CA9F4EC2A4764B71E9 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		10FF2C98706DA4BC0234F2AE /* SetupViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupViews.swift; sourceTree = "<group>"; };
 		1B08EF665586A0DB3CDEE572 /* HubTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubTests.swift; sourceTree = "<group>"; };
@@ -106,9 +116,11 @@
 			children = (
 				842BF12C38DCD93B842205A6 /* Catalog.json */,
 				C716D13052571026E2807976 /* HealthCatalog.swift */,
+				A01100000000000000000004 /* WearablesCatalog.json */,
 				4AD3A80A11C261984C524441 /* HealthReader.swift */,
 				2A93667E9A2113ECF026DAD5 /* HealthWrites.swift */,
 				D0FA09AE8C01CD979B44534B /* PayloadBuilder.swift */,
+				A01200000000000000000002 /* WearablesPayloadBuilder.swift */,
 				F4DC47C7A8176BAA2E819272 /* WorkoutNames.swift */,
 			);
 			path = Health;
@@ -136,6 +148,7 @@
 			isa = PBXGroup;
 			children = (
 				E935B16EE43D140DBB82500B /* HubClient.swift */,
+				A01100000000000000000002 /* WearablesClient.swift */,
 				9B3BEE3BA4199277F220DCD0 /* Models.swift */,
 				58F141BE35C292EA1CF94E29 /* SecureStore.swift */,
 			);
@@ -190,6 +203,8 @@
 			isa = PBXGroup;
 			children = (
 				1B08EF665586A0DB3CDEE572 /* HubTests.swift */,
+				A01400000000000000000002 /* CompatibilityCoreTests.swift */,
+				A01300000000000000000002 /* WearablesTests.swift */,
 				82F98404629EA6F3162215CC /* RelayTests.swift */,
 			);
 			path = RelayTests;
@@ -300,6 +315,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				83A8BA29AC759A450A261572 /* Assets.xcassets in Resources */,
+				A01100000000000000000003 /* WearablesCatalog.json in Resources */,
 				D0616F1ABDBBBB85C60CF50B /* Catalog.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -320,6 +336,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				30A12DEEFA90853D6F04588D /* HubTests.swift in Sources */,
+				A01400000000000000000001 /* CompatibilityCoreTests.swift in Sources */,
+				A01300000000000000000001 /* WearablesTests.swift in Sources */,
 				9ED060105B789ED3C5278037 /* RelayTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -335,9 +353,11 @@
 				821395D106C01790608CB730 /* HealthReader.swift in Sources */,
 				5396997BB13236A7C00EF89C /* HealthWrites.swift in Sources */,
 				63A2A8BC2AE56A9EFD234A90 /* HubClient.swift in Sources */,
+				A01100000000000000000001 /* WearablesClient.swift in Sources */,
 				87B7C9507FCBD5E138F1E86B /* MealLogView.swift in Sources */,
 				32F0A43CF259F78AB0D300A3 /* Models.swift in Sources */,
 				F6252EBA33BCFB1A82085802 /* PayloadBuilder.swift in Sources */,
+				A01200000000000000000001 /* WearablesPayloadBuilder.swift in Sources */,
 				0384DE490B4DAFEA6E35F216 /* PendingDelivery.swift in Sources */,
 				BDC036FA609B850D83D558AA /* PixelSportsView.swift in Sources */,
 				5537BF2868592255AAF0F670 /* RelayApp.swift in Sources */,

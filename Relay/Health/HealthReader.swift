@@ -37,10 +37,12 @@ final class HealthReader {
     private var pending: CheckedContinuation<HealthPage, Error>?
     private var queryID: UUID?
     private var observers: [HKObserverQuery] = []
-    func authorize() async throws {
+    func authorize(serverKind: ServerKind = .relayHub) async throws {
         guard HKHealthStore.isHealthDataAvailable() else { throw RelayError.healthUnavailable }
         // Writes are limited to the nutrients an AI meal log can queue; everything else is read only.
-        try await store.requestAuthorization(toShare: HealthCatalog.writeTypes, read: HealthCatalog.readTypes)
+        let writes: Set<HKSampleType> = serverKind == .relayHub ? HealthCatalog.writeTypes : []
+        let reads = serverKind == .relayHub ? HealthCatalog.readTypes : WearablesCatalog.readTypes
+        try await store.requestAuthorization(toShare: writes, read: reads)
     }
     static func historyPredicate(startingAt date: Date?) -> NSPredicate? {
         date.map { HKQuery.predicateForSamples(withStart: $0, end: nil, options: .strictStartDate) }
@@ -102,10 +104,10 @@ final class HealthReader {
         }
         return days.sorted().map { stats[$0] ?? DailyStat(day: $0) }
     }
-    func observe(onChange: @escaping (@escaping () -> Void) -> Void) {
+    func observe(entries: [HealthEntry] = HealthCatalog.entries, onChange: @escaping (@escaping () -> Void) -> Void) {
         guard observers.isEmpty else { return }
         // Food entries change together with their nutrients, which are observed already.
-        for entry in HealthCatalog.entries where !(entry.type is HKCorrelationType) {
+        for entry in entries where !(entry.type is HKCorrelationType) {
             let query = HKObserverQuery(sampleType: entry.type, predicate: nil) { _, complete, error in
                 guard error == nil else { complete(); return }
                 Task { @MainActor in onChange(complete) }

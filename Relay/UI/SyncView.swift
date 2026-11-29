@@ -26,7 +26,7 @@ struct SyncView: View {
                     VStack(alignment: .leading, spacing: 22) {
                         Label("Apple Health", systemImage: "heart").font(.title3)
                         HStack { Rectangle().fill(.white.opacity(0.2)).frame(height: 1); Image(systemName: "arrow.down").foregroundStyle(RelayTheme.mint); Rectangle().fill(.white.opacity(0.2)).frame(height: 1) }
-                        Label("Your Relay Hub", systemImage: "externaldrive").font(.title3)
+                        Label("Relay Hub or Open Wearables", systemImage: "externaldrive").font(.title3)
                         Text("Your history, in your hands. Pair once, choose your health access, and let Relay take care of the uploads.")
                             .font(.subheadline).foregroundStyle(RelayTheme.muted)
                     }.padding(24).smoked()
@@ -53,14 +53,14 @@ struct SyncView: View {
                     HStack(spacing: 12) {
                         if model.busy { ProgressView().tint(.white) }
                         else { Image(systemName: model.connected ? "arrow.triangle.2.circlepath" : "link").font(.title3) }
-                        Text(!model.connected ? "Connect your Relay Hub" : !model.healthRequested ? "Choose Health access" : model.healthNeedsReview ? "Review Health access" : model.busy ? "Sending…" : "Sync now")
+                        Text(!model.connected ? "Choose your server" : !model.healthRequested ? "Choose Health access" : model.healthNeedsReview ? "Review Health access" : model.busy ? "Sending…" : "Sync now")
                     }.frame(maxWidth: .infinity).padding(.vertical, 10)
                 }
                 .buttonStyle(.glass).controlSize(.large).disabled(model.busy)
                 .accessibilityIdentifier("primary-sync-action")
                 VStack(spacing: 5) {
                     Text("Background updates are managed by iOS.")
-                    if model.connected { Text("Sent counts are records your Relay Hub stored.") }
+                    if model.connected { Text("Sent counts are records accepted by \(model.serverTitle).") }
                 }.font(.caption2).foregroundStyle(RelayTheme.muted).multilineTextAlignment(.center).frame(maxWidth: .infinity)
             }.padding(.horizontal, 22).padding(.bottom, 24)
         }

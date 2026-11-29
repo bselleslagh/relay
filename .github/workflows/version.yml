@@ -14,16 +14,16 @@ on:
 permissions:
   contents: write
 
-# One run at a time. GitHub may drop a waiting run when a newer one queues; that is fine, because the version is
-# counted from main's history, so the next run catches up.
-concurrency:
-  group: bump-app-version
-  cancel-in-progress: false
-
 jobs:
   bump:
     # The release commit is pushed with GITHUB_TOKEN, which starts no new run. A run with nothing to change exits.
     if: ${{ github.event_name == 'push' || github.event.pull_request.merged }}
+    # One release at a time. Set on the job, so a skipped run (a pull request closed without merging) never takes
+    # a waiting run's place. GitHub may still drop a waiting run when a newer one queues; that is fine, because the
+    # version is counted from main's history, so the next run catches up.
+    concurrency:
+      group: bump-app-version
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

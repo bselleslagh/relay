@@ -34,13 +34,15 @@ PBX_BUILD = re.compile(r"(CURRENT_PROJECT_VERSION = )\d+(;)")
 
 
 def merged_changes() -> int:
-    subjects = subprocess.run(
+    output = subprocess.run(
         ["git", "log", "--first-parent", "--format=%an%x00%s", f"{BASE}..HEAD"],
         cwd=ROOT,
         check=True,
         capture_output=True,
         text=True,
-    ).stdout.splitlines()
+    ).stdout
+    # Git ends each record with a newline; splitlines() would also split on Unicode separators inside a subject.
+    subjects = [line for line in output.split("\n") if line]
     releases = 0
     for line in subjects:
         author, subject = line.split("\0", 1)

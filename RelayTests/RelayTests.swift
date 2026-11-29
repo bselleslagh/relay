@@ -104,14 +104,15 @@ final class RelayTests: XCTestCase {
         XCTAssertNil(try otherHub.load().pending)
         XCTAssertNil(try otherDevice.load().pending)
     }
-    func testOlderCheckpointsAreRemovedAndNewOnesKept() throws {
+    func testUnrelatedAndLegacyCheckpointsStayIntact() throws {
         let directory = temporaryDirectory()
         let current = try SyncStore(account: account(), directory: directory)
         var state = SyncState(); state.totalSent = 5; try current.save(state)
-        for legacy in ["0f0e.json", "hub-0f0e.json"] { try Data("{}".utf8).write(to: directory.appendingPathComponent(legacy)) }
-        SyncStore.removeLegacyCheckpoints(directory: directory)
-        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        XCTAssertEqual(names.count, 1); XCTAssertTrue(names[0].hasPrefix("sync-"))
+        let legacy = directory.appendingPathComponent("0f0e.json")
+        let bytes = Data("{\"pending\":\"preserve-me\"}".utf8)
+        try bytes.write(to: legacy)
+        _ = try current.load(); try current.save(state)
+        XCTAssertEqual(try Data(contentsOf: legacy), bytes)
         XCTAssertEqual(try current.load().totalSent, 5)
     }
     func testCheckpointWithMissingFieldsStaysReadable() throws {

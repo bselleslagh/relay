@@ -19,6 +19,17 @@ struct ServerAddress: Hashable, Codable {
     func endpoint(_ path: String) -> URL { url.appendingPathComponent(path) }
 }
 
+enum ServerKind: String, Codable, CaseIterable, Identifiable {
+    case relayHub, openWearables
+    var id: String { rawValue }
+    var title: String { self == .relayHub ? "Relay Hub" : "Open Wearables" }
+    /// An explicit choice wins; older installations have no saved choice.
+    static func restored(preferred: ServerKind?, hasHub: Bool, hasWearables: Bool) -> ServerKind {
+        if let preferred { return preferred }
+        return hasHub || !hasWearables ? .relayHub : .openWearables
+    }
+}
+
 /// A Relay Hub device token. The MCP token and server secrets never reach the iPhone.
 struct Credentials: Codable {
     let server: ServerAddress
@@ -28,19 +39,23 @@ struct Credentials: Codable {
 }
 
 enum RelayError: LocalizedError, Equatable {
+    case invalidInvitationCode, wearablesSessionExpired, rejectedRecords(Int)
     case invalidServer, invalidCode, notConnected, expiredSession, healthUnavailable, pendingUpload
     case server(Int), invalidResponse, refused(String), rateLimited, storage, incompatibleUnit(String)
     case invalidHealthPage, unsupportedNutrient(String), invalidValue(String)
     var errorDescription: String? {
         switch self {
+        case .invalidInvitationCode: return "Enter the 8-character invitation code from your Open Wearables user page."
+        case .wearablesSessionExpired: return "Your Open Wearables connection expired. Connect again with a new invitation code."
+        case .rejectedRecords(let count): return "Open Wearables rejected \(count) records. This batch is kept for review and retry."
         case .invalidServer: return "Enter an HTTPS address with no path, query, or password."
         case .invalidCode: return "This pairing code is invalid, expired or already used. Create a new one with relay-hub pair-device."
-        case .notConnected: return "Connect your Relay Hub first."
+        case .notConnected: return "Connect your server first."
         case .expiredSession: return "Relay Hub no longer accepts this iPhone. Create a new pairing code and pair again."
         case .healthUnavailable: return "Apple Health is unavailable on this device. Use your iPhone to enable health access."
         case .pendingUpload: return "Send the waiting batch before rescanning history. Its saved progress will be preserved."
-        case .server(let code): return "Relay Hub returned HTTP \(code). Your pending data is kept for retry."
-        case .invalidResponse: return "Relay Hub returned an unexpected response. No sync progress was discarded."
+        case .server(let code): return "Your server returned HTTP \(code). Your pending data is kept for retry."
+        case .invalidResponse: return "Your server returned an unexpected response. No sync progress was discarded."
         case .refused(let message): return message
         case .rateLimited: return "Too many incorrect codes. Create a new code on your server and try again."
         case .storage: return "Relay could not safely save its sync progress. Try again after unlocking your iPhone."
@@ -85,9 +100,25 @@ struct SyncBatch: Codable, Identifiable {
     let body: Data
     let nextAnchor: Data
     let recordCount: Int
+    /// Open Wearables records deletions locally because its API cannot mirror them.
+    var deletedIDs: [String] = []
     var deletions = 0
     /// Local days whose HealthKit daily statistics change once this batch is accepted.
     var statsDays: [String] = []
+    init(id: String = UUID().uuidString, typeID: String, group: HealthGroup, body: Data, nextAnchor: Data,
+         recordCount: Int, deletedIDs: [String] = [], deletions: Int = 0, statsDays: [String] = []) {
+        self.id = id; self.typeID = typeID; self.group = group; self.body = body; self.nextAnchor = nextAnchor
+        self.recordCount = recordCount; self.deletedIDs = deletedIDs; self.deletions = deletions; self.statsDays = statsDays
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id); typeID = try c.decode(String.self, forKey: .typeID)
+        group = try c.decode(HealthGroup.self, forKey: .group); body = try c.decode(Data.self, forKey: .body)
+        nextAnchor = try c.decode(Data.self, forKey: .nextAnchor); recordCount = try c.decode(Int.self, forKey: .recordCount)
+        deletedIDs = try c.decodeIfPresent([String].self, forKey: .deletedIDs) ?? []
+        deletions = try c.decodeIfPresent(Int.self, forKey: .deletions) ?? 0
+        statsDays = try c.decodeIfPresent([String].self, forKey: .statsDays) ?? []
+    }
 }
 
 /// The outcome of a queued Apple Health write, shown under AI meal logging.
@@ -119,6 +150,7 @@ struct SyncState: Codable {
     /// Sample start dates before this are not read. Nil reads everything Apple Health has.
     var historyStart: Date?
     var historyWindow = HistoryWindow.month.rawValue
+    var deletedIDs: Set<String> = []
     var anchors: [String: Data] = [:]
     var pending: SyncBatch?
     var sentByGroup: [HealthGroup: Int] = [:]
@@ -143,6 +175,7 @@ struct SyncState: Codable {
         let empty = SyncState()
         historyStart = try c.decodeIfPresent(Date.self, forKey: .historyStart)
         historyWindow = try c.decodeIfPresent(Int.self, forKey: .historyWindow) ?? empty.historyWindow
+        deletedIDs = try c.decodeIfPresent(Set<String>.self, forKey: .deletedIDs) ?? []
         anchors = try c.decodeIfPresent([String: Data].self, forKey: .anchors) ?? [:]
         pending = try c.decodeIfPresent(SyncBatch.self, forKey: .pending)
         sentByGroup = try c.decodeIfPresent([HealthGroup: Int].self, forKey: .sentByGroup) ?? [:]
@@ -169,6 +202,7 @@ struct SyncState: Codable {
         let today = Calendar.current.startOfDay(for: now)
         if day != today { day = today; sentToday = 0; sentByGroup = [:] }
         anchors[batch.typeID] = batch.nextAnchor
+        deletedIDs.formUnion(batch.deletedIDs)
         if !batch.statsDays.isEmpty { statsDays[batch.typeID, default: []].formUnion(batch.statsDays) }
         sentToday += batch.recordCount; totalSent += batch.recordCount
         sentByGroup[batch.group, default: 0] += batch.recordCount

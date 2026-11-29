@@ -1,0 +1,56 @@
+# Every merge to main sets the app's version to 0.0.N, where N counts the changes merged since versioning started
+# (see scripts/bump_version.py), then commits the new version to main and tags it v0.0.N.
+name: Bump app version
+
+on:
+  push:
+    branches: [main]
+  # Also on a merged pull request: GitHub skips push runs when the merge message contains [skip ci]. This runs the
+  # repository's own workflow from main and never checks out the pull request's code.
+  pull_request_target:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    # The release commit is pushed with GITHUB_TOKEN, which starts no new run. A run with nothing to change exits.
+    if: ${{ github.event_name == 'push' || github.event.pull_request.merged }}
+    # One release at a time. Set on the job, so a skipped run (a pull request closed without merging) never takes
+    # a waiting run's place. GitHub may still drop a waiting run when a newer one queues; that is fine, because the
+    # version is counted from main's history, so the next run catches up.
+    concurrency:
+      group: bump-app-version
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Set version, commit and tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git fetch --quiet --tags origin main
+            git reset --quiet --hard origin/main
+            version=$(python3 scripts/bump_version.py)
+            if git diff --quiet; then
+              echo "main is already at $version"
+              exit 0
+            fi
+            git commit --quiet -am "chore(release): $version [skip ci]"
+            git tag "v$version"
+            # Branch and tag land together or not at all; if another merge got in first, start again from it.
+            if git push --atomic origin HEAD:main "refs/tags/v$version"; then
+              echo "Released $version"
+              exit 0
+            fi
+            git tag -d "v$version"
+            sleep $((attempt * 5))
+          done
+          echo "Could not push the new version after 5 attempts" >&2
+          exit 1

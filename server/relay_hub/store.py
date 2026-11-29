@@ -1,4 +1,5 @@
-"""SQLite persistence for paired devices, the Apple Health write queue and uploaded health data."""
+"""SQLite persistence for paired devices, web sessions, connected agents, the Apple Health write queue and uploaded
+health data."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 SCHEMA = """
 CREATE TABLE devices (
     id TEXT PRIMARY KEY,
@@ -55,6 +56,43 @@ CREATE TABLE writes (
     healthkit_ids TEXT
 );
 CREATE INDEX writes_by_status ON writes (status, created_at);
+"""
+# Browser sign-in for the web UI, added in version 3. Existing codes are device pairing codes.
+WEB_SCHEMA = """
+ALTER TABLE pairing_codes ADD COLUMN kind TEXT NOT NULL DEFAULT 'device';
+CREATE TABLE web_sessions (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+"""
+# Coding agents that sign in with OAuth, added in version 4. A grant is one approval: it holds the current access and
+# refresh token hashes, which rotate on every refresh.
+AGENT_SCHEMA = """
+CREATE TABLE oauth_clients (
+    client_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    metadata TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE agent_grants (
+    id TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    scopes TEXT NOT NULL,
+    resource TEXT,
+    access_hash TEXT NOT NULL UNIQUE,
+    access_expires_at TEXT NOT NULL,
+    refresh_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL,
+    revoked_at TEXT
+);
 """
 HEALTH_SCHEMA = """
 CREATE TABLE types (
@@ -172,6 +210,16 @@ CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CODE_LENGTH = 8
 PAIRING_FAILURE_LIMIT = 10
 PAIRING_FAILURE_WINDOW = timedelta(minutes=15)
+# A browser stays signed in while it is used at least this often.
+WEB_SESSION_IDLE = timedelta(days=30)
+# Agents get short-lived access tokens and stay connected while they refresh at least this often.
+AGENT_ACCESS_LIFETIME = timedelta(hours=1)
+AGENT_IDLE = timedelta(days=90)
+
+
+class CodeKind(StrEnum):
+    device = "device"
+    web = "web"
 
 
 class WriteStatus(StrEnum):
@@ -273,51 +321,87 @@ class Store:
                 raise RuntimeError(f"Database schema {version} is newer than this Relay Hub ({SCHEMA_VERSION})")
             if version == 0:
                 connection.executescript(
-                    f"BEGIN; {SCHEMA} {HEALTH_SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    f"BEGIN; {SCHEMA} {HEALTH_SCHEMA} {WEB_SCHEMA} {AGENT_SCHEMA}"
+                    f" PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 )
-            elif version == 1:
+                return
+            if version == 1:
                 # A preview stored nutrition only. Pairing and the write queue are kept; health data re-uploads.
                 connection.executescript(
                     "BEGIN; DROP TABLE IF EXISTS nutrition_samples; DROP TABLE IF EXISTS nutrition_meals;"
-                    f" DROP TABLE IF EXISTS nutrition_uploads; {HEALTH_SCHEMA}"
-                    f" PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    f" DROP TABLE IF EXISTS nutrition_uploads; {HEALTH_SCHEMA} PRAGMA user_version = 2; COMMIT;"
                 )
+            if version <= 2:
+                connection.executescript(f"BEGIN; {WEB_SCHEMA} PRAGMA user_version = 3; COMMIT;")
+            if version <= 3:
+                connection.executescript(f"BEGIN; {AGENT_SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
 
     # Devices and pairing
 
-    def create_pairing_code(self, name: str, minutes: int) -> tuple[str, datetime]:
+    def create_pairing_code(self, name: str, minutes: int, kind: CodeKind = CodeKind.device) -> tuple[str, datetime]:
+        """A one-time code for an iPhone (`device`) or a browser signing in to the web UI (`web`)."""
         code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
         now = self.now()
         expires = now + timedelta(minutes=minutes)
         with self._connect(write=True) as connection:
             connection.execute(
-                "INSERT INTO pairing_codes (code_hash, name, created_at, expires_at) VALUES (?, ?, ?, ?)",
-                (hash_secret(code), name, iso(now), iso(expires)),
+                "INSERT INTO pairing_codes (code_hash, name, created_at, expires_at, kind) VALUES (?, ?, ?, ?, ?)",
+                (hash_secret(code), name, iso(now), iso(expires), kind),
             )
         return code, expires
 
     def redeem_pairing_code(self, code: str, device_name: str | None) -> dict[str, str]:
         """Exchange a one-time code for a device token. Only the token's hash is stored."""
-        now = self.now()
-        window = iso(now - PAIRING_FAILURE_WINDOW)
         token = "rh_" + secrets.token_urlsafe(32)
         device_id = str(uuid.uuid4())
+
+        def pair(connection: sqlite3.Connection, row: sqlite3.Row, now: datetime) -> dict[str, str]:
+            name = (device_name or "").strip()[:80] or row["name"]
+            connection.execute(
+                "INSERT INTO devices (id, name, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)",
+                (device_id, name, hash_secret(token), iso(now), iso(now)),
+            )
+            return {"device_id": device_id, "token": token, "name": name}
+
+        return self._redeem(code, CodeKind.device, device_id, pair)
+
+    def redeem_web_code(self, code: str) -> dict[str, str]:
+        """Exchange a one-time code for a browser session token. Only the token's hash is stored."""
+        token = "rhw_" + secrets.token_urlsafe(32)
+        session_id = str(uuid.uuid4())
+
+        def sign_in(connection: sqlite3.Connection, row: sqlite3.Row, now: datetime) -> dict[str, str]:
+            connection.execute(
+                "INSERT INTO web_sessions (id, name, token_hash, created_at, last_seen_at, expires_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (session_id, row["name"], hash_secret(token), iso(now), iso(now), iso(now + WEB_SESSION_IDLE)),
+            )
+            return {"session_id": session_id, "token": token, "name": row["name"]}
+
+        return self._redeem(code, CodeKind.web, session_id, sign_in)
+
+    def _redeem(
+        self,
+        code: str,
+        kind: CodeKind,
+        owner_id: str,
+        create: Callable[[sqlite3.Connection, sqlite3.Row, datetime], dict[str, str]],
+    ) -> dict[str, str]:
+        """Use a one-time code of the given kind. Wrong guesses of either kind share one rate limit."""
+        now = self.now()
+        window = iso(now - PAIRING_FAILURE_WINDOW)
         revoked = False
         with self._connect(write=True) as connection:
             connection.execute("DELETE FROM pairing_failures WHERE at < ?", (window,))
             row = connection.execute(
                 "SELECT * FROM pairing_codes WHERE code_hash = ?", (hash_secret(normalize_code(code)),)
             ).fetchone()
-            valid = row is not None and row["used_at"] is None and row["expires_at"] > iso(now)
+            valid = row is not None and row["kind"] == kind and row["used_at"] is None and row["expires_at"] > iso(now)
             if valid:
-                name = (device_name or "").strip()[:80] or row["name"]
-                connection.execute(
-                    "INSERT INTO devices (id, name, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)",
-                    (device_id, name, hash_secret(token), iso(now), iso(now)),
-                )
+                created = create(connection, row, now)
                 connection.execute(
                     "UPDATE pairing_codes SET used_at = ?, device_id = ? WHERE code_hash = ?",
-                    (iso(now), device_id, row["code_hash"]),
+                    (iso(now), owner_id, row["code_hash"]),
                 )
             else:
                 # Committed with the transaction so failed guesses count even though we reject them.
@@ -332,10 +416,12 @@ class Store:
                     connection.execute("DELETE FROM pairing_failures")
                     revoked = True
         if revoked:
-            raise RateLimitedError("Too many invalid pairing codes. Open codes were revoked; create a new one.")
+            raise RateLimitedError("Too many invalid codes. Open codes were revoked; create a new one.")
         if not valid:
-            raise NotFoundError("This pairing code is invalid, expired or already used.")
-        return {"device_id": device_id, "token": token, "name": name}
+            raise NotFoundError(
+                f"This {'pairing' if kind == CodeKind.device else 'sign-in'} code is invalid, expired or already used."
+            )
+        return created
 
     def authenticate_device(self, token: str) -> dict[str, Any] | None:
         with self._connect(write=True) as connection:
@@ -363,6 +449,180 @@ class Store:
         with self._connect(write=True) as connection:
             cursor = connection.execute(
                 "UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (iso(self.now()), device_id)
+            )
+            return cursor.rowcount == 1
+
+    # Browser sessions for the web UI
+
+    def authenticate_web_session(self, token: str) -> dict[str, Any] | None:
+        """A live session, kept alive by use: it expires after WEB_SESSION_IDLE without requests."""
+        now = self.now()
+        with self._connect(write=True) as connection:
+            row = connection.execute(
+                "SELECT * FROM web_sessions WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?",
+                (hash_secret(token), iso(now)),
+            ).fetchone()
+            if row is None:
+                return None
+            connection.execute(
+                "UPDATE web_sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?",
+                (iso(now), iso(now + WEB_SESSION_IDLE), row["id"]),
+            )
+            return {"id": row["id"], "name": row["name"], "created_at": row["created_at"]}
+
+    def list_web_sessions(self, *, include_ended: bool = False) -> list[dict[str, Any]]:
+        query = "SELECT id, name, created_at, last_seen_at, expires_at, revoked_at FROM web_sessions"
+        parameters: list[Any] = []
+        if not include_ended:
+            query += " WHERE revoked_at IS NULL AND expires_at > ?"
+            parameters.append(iso(self.now()))
+        with self._connect() as connection:
+            rows = connection.execute(query + " ORDER BY created_at", parameters).fetchall()
+        return [dict(row) for row in rows]
+
+    def revoke_web_session(self, session_id: str) -> bool:
+        with self._connect(write=True) as connection:
+            cursor = connection.execute(
+                "UPDATE web_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                (iso(self.now()), session_id),
+            )
+            return cursor.rowcount == 1
+
+    # Coding agents (OAuth clients and the grants the user approved)
+
+    def save_oauth_client(self, client_id: str, name: str, metadata: str) -> None:
+        with self._connect(write=True) as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO oauth_clients (client_id, name, metadata, created_at) VALUES (?, ?, ?, ?)",
+                (client_id, name, metadata, iso(self.now())),
+            )
+
+    def oauth_client(self, client_id: str) -> str | None:
+        """The client's registration metadata as JSON."""
+        with self._connect() as connection:
+            row = connection.execute("SELECT metadata FROM oauth_clients WHERE client_id = ?", (client_id,)).fetchone()
+        return row["metadata"] if row else None
+
+    @staticmethod
+    def _agent_tokens(now: datetime) -> dict[str, Any]:
+        return {
+            "access_token": "rha_" + secrets.token_urlsafe(32),
+            "refresh_token": "rhr_" + secrets.token_urlsafe(32),
+            "access_expires_at": now + AGENT_ACCESS_LIFETIME,
+            "expires_at": now + AGENT_IDLE,
+        }
+
+    def create_agent_grant(
+        self, client_id: str, name: str, scopes: Sequence[str], resource: str | None
+    ) -> dict[str, Any]:
+        """Connect an agent the user approved. Returns its tokens; only their hashes are stored."""
+        now = self.now()
+        grant_id = str(uuid.uuid4())
+        tokens = self._agent_tokens(now)
+        with self._connect(write=True) as connection:
+            connection.execute(
+                "INSERT INTO agent_grants (id, client_id, name, scopes, resource, access_hash, access_expires_at,"
+                " refresh_hash, expires_at, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    grant_id,
+                    client_id,
+                    name,
+                    " ".join(scopes),
+                    resource,
+                    hash_secret(tokens["access_token"]),
+                    iso(tokens["access_expires_at"]),
+                    hash_secret(tokens["refresh_token"]),
+                    iso(tokens["expires_at"]),
+                    iso(now),
+                    iso(now),
+                ),
+            )
+        return {"id": grant_id} | tokens
+
+    @staticmethod
+    def _grant(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "client_id": row["client_id"],
+            "name": row["name"],
+            "scopes": row["scopes"].split(),
+            "resource": row["resource"],
+            "access_expires_at": row["access_expires_at"],
+            "expires_at": row["expires_at"],
+        }
+
+    def authenticate_agent(self, access_token: str) -> dict[str, Any] | None:
+        now = self.now()
+        with self._connect(write=True) as connection:
+            row = connection.execute(
+                "SELECT * FROM agent_grants WHERE access_hash = ? AND revoked_at IS NULL"
+                " AND access_expires_at > ? AND expires_at > ?",
+                (hash_secret(access_token), iso(now), iso(now)),
+            ).fetchone()
+            if row is None:
+                return None
+            connection.execute("UPDATE agent_grants SET last_used_at = ? WHERE id = ?", (iso(now), row["id"]))
+            return self._grant(row)
+
+    def agent_grant_for_refresh(self, refresh_token: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM agent_grants WHERE refresh_hash = ? AND revoked_at IS NULL AND expires_at > ?",
+                (hash_secret(refresh_token), iso(self.now())),
+            ).fetchone()
+        return self._grant(row) if row else None
+
+    def rotate_agent_grant(self, refresh_token: str) -> dict[str, Any] | None:
+        """Exchange a refresh token for new tokens. The old pair stops working, and the grant stays alive."""
+        now = self.now()
+        tokens = self._agent_tokens(now)
+        with self._connect(write=True) as connection:
+            row = connection.execute(
+                "SELECT * FROM agent_grants WHERE refresh_hash = ? AND revoked_at IS NULL AND expires_at > ?",
+                (hash_secret(refresh_token), iso(now)),
+            ).fetchone()
+            if row is None:
+                return None
+            connection.execute(
+                "UPDATE agent_grants SET access_hash = ?, access_expires_at = ?, refresh_hash = ?, expires_at = ?,"
+                " last_used_at = ? WHERE id = ?",
+                (
+                    hash_secret(tokens["access_token"]),
+                    iso(tokens["access_expires_at"]),
+                    hash_secret(tokens["refresh_token"]),
+                    iso(tokens["expires_at"]),
+                    iso(now),
+                    row["id"],
+                ),
+            )
+        return self._grant(row) | tokens
+
+    def list_agent_grants(self, *, include_ended: bool = False) -> list[dict[str, Any]]:
+        query = "SELECT id, client_id, name, created_at, last_used_at, expires_at, revoked_at FROM agent_grants"
+        parameters: list[Any] = []
+        if not include_ended:
+            query += " WHERE revoked_at IS NULL AND expires_at > ?"
+            parameters.append(iso(self.now()))
+        with self._connect() as connection:
+            rows = connection.execute(query + " ORDER BY created_at", parameters).fetchall()
+        return [dict(row) for row in rows]
+
+    def revoke_agent_grant(self, grant_id: str) -> bool:
+        with self._connect(write=True) as connection:
+            cursor = connection.execute(
+                "UPDATE agent_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                (iso(self.now()), grant_id),
+            )
+            return cursor.rowcount == 1
+
+    def revoke_agent_token(self, token: str) -> bool:
+        """Disconnect the agent holding this access or refresh token (OAuth token revocation)."""
+        hashed = hash_secret(token)
+        with self._connect(write=True) as connection:
+            cursor = connection.execute(
+                "UPDATE agent_grants SET revoked_at = ? WHERE (access_hash = ? OR refresh_hash = ?)"
+                " AND revoked_at IS NULL",
+                (iso(self.now()), hashed, hashed),
             )
             return cursor.rowcount == 1
 

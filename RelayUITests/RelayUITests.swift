@@ -31,6 +31,13 @@ final class RelayUITests: XCTestCase {
         XCTAssertTrue(app.textFields["server-address"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.secureTextFields["pairing-code"].exists, "Pairing codes are entered in a secure field")
         XCTAssertFalse(app.buttons["pair-button"].isEnabled)
+        app.buttons["server-kind"].tap()
+        app.buttons["Open Wearables"].tap()
+        XCTAssertTrue(app.staticTexts["Invitation code"].exists)
+        XCTAssertFalse(app.buttons["pair-button"].isEnabled)
+        app.buttons["server-kind"].tap()
+        app.buttons["Relay Hub"].tap()
+        XCTAssertTrue(app.staticTexts["Pairing code"].exists)
         capture("Relay-Connect", app: app)
     }
     func testMealLoggingShowsWriteAccessAndRecentEntries() throws {
@@ -46,6 +53,14 @@ final class RelayUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Chicken salad · 610 kcal"].exists)
         XCTAssertFalse(app.buttons["meal-access-button"].isEnabled, "Demo mode never requests Health access")
         capture("Relay-Meal-Logging", app: app)
+    }
+    func testOpenWearablesSettingsKeepConnectionAndHideHubMealLogging() throws {
+        let app = XCUIApplication(); app.launchArguments = ["--demo", "--open-wearables"]; app.launch()
+        app.tabBars.buttons["Settings"].tap()
+        XCTAssertTrue(app.buttons["Open Wearables"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["meal-log-row"].exists)
+        app.buttons["Open Wearables"].tap()
+        XCTAssertTrue(app.staticTexts["Your Open Wearables is connected"].waitForExistence(timeout: 3))
     }
     func testLargeTextKeepsNavigationAndActionsAccessible() throws {
         let app = XCUIApplication()

@@ -15,7 +15,7 @@
   <a href="server/README.md#connect-an-ai-assistant">Connect an AI assistant</a>
 </p>
 
-Relay sends the Apple Health records you choose to **Relay Hub**, a small server you run yourself. Explore your history, let your AI assistant read it over MCP, and have the assistant log meals back into Apple Health.
+Relay sends the Apple Health records you choose to **Relay Hub or Open Wearables**, on a server you control. With Relay Hub, explore your history in Relay Hub's private web UI, let your AI assistant read it over MCP, and log meals back into Apple Health from the browser or through your assistant.
 
 A smoky teal interface pairs native Liquid Glass controls with a mint pixel heart and athletes that cycle through gym, running, cycling and tennis.
 
@@ -36,6 +36,15 @@ A smoky teal interface pairs native Liquid Glass controls with a mint pixel hear
 
 *Actual iPhone Simulator screenshots from an earlier version. Every screen above uses demo mode and synthetic data; no personal health records or connection details are shown.*
 
+## Choose your server
+
+Relay supports **Relay Hub and Open Wearables**. New users choose a server type on the Connection screen; Relay Hub is the default. Existing Open Wearables users keep their connection automatically when updating, including credentials, token refresh, saved anchors and unsent batches. No server data is migrated or deleted.
+
+- **Relay Hub:** one-time pairing, private web dashboard and MCP, health uploads, daily statistics, mirrored deletions and meal logging. Initial import is 30 days, with a year or all history available in Settings → History.
+- **Open Wearables:** the existing invitation-code connection and upload API, with its original supported types and units. Existing history imports continue from their saved position; the original all-history default is retained. This connection does not support meal writes, nutrition uploads or mirrored deletions.
+
+One server is active at a time. To change server type, disconnect explicitly in Settings → Connection, then choose the other server and pair. Saved checkpoints remain separate for each server and account. An update cannot recover credentials already deleted by a previously installed Hub-only build; those users need a fresh Open Wearables invitation code.
+
 ## What Relay does
 
 | Feature | How it works |
@@ -48,6 +57,8 @@ A smoky teal interface pairs native Liquid Glass controls with a mint pixel hear
 | Automatic updates | Sync every 90 seconds while open and during background opportunities scheduled by iOS. |
 | Connection recovery | Keep pending batches on the iPhone and retry when the hub is reachable. |
 | AI meal logging | An assistant logs meals over MCP; Relay saves each one to Apple Health as a food entry. |
+| Web UI | Browse today's numbers, every data type, sleep stages, workouts and nutrition in your browser, and log meals. Same look as the app, signed in with a one-time code. |
+| AI apps & MCP | Connect Claude Code, Codex, Cursor, VS Code or any MCP app from one page in the web UI. Apps sign in with OAuth through your browser; no token to copy. |
 | Native interface | SwiftUI, Liquid Glass navigation, system controls, accessibility text sizes and Reduce Motion support. |
 
 ## Get started
@@ -91,6 +102,8 @@ Relay Hub stores what Relay uploads in SQLite and serves it over MCP. Its tools 
 - read nutrition totals and a food log;
 - log, list and cancel meals.
 
+The hub also serves a web UI at its own address, in the same style as the app, with the same data and meal logging. See [Web UI](server/README.md#web-ui). From its **Connect an AI app** page you install Relay Hub in Claude Code, Codex, Cursor, VS Code or any other MCP client and approve each app's sign-in. See [Connect an AI assistant](server/README.md#connect-an-ai-assistant).
+
 Relay pulls queued meals on its next sync, saves each one to Apple Health with stable sync identifiers so retries never duplicate, and acknowledges it. Relay asks for write access only for dietary energy, protein, carbohydrates, total fat, fiber and sugar. See [the Relay Hub guide](server/README.md) for setup, MCP client configuration, the security model and the API.
 
 ## Development
@@ -105,6 +118,8 @@ xcodebuild -project Relay.xcodeproj -scheme Relay \
 cd server && uv run pytest
 ```
 
+**Versioning.** The app's version is 0.0.N, where N counts the changes merged to `main` since versioning started: the first merge gives 0.0.1, the next 0.0.2. The build number is N + 2, so it stays above the last manual TestFlight build. After every merge, the [Bump app version](.github/workflows/version.yml) workflow runs `scripts/bump_version.py`, commits the version to `main` as `chore(release): <version>` and tags it `v<version>`. Merges that land close together can share one release. Merge pull requests with squash or a merge commit (a rebase merge counts each of its commits), wait for the workflow to finish and pull `main` before archiving a TestFlight build, and don't change the version by hand.
+
 Add `--demo` to the Xcode scheme’s launch arguments to view the approved design with explicit sample data. This mode does not pair, read HealthKit, save settings, or upload. Remove it for the actual app. The normal launch starts unpaired without fabricated statistics.
 
 The decorative artwork beside “You move. Relay keeps up.” cycles through gym, running, cycling, and tennis, with four seconds per sport. It pauses offscreen or while inactive and shows a still pixel heart when **Reduce Motion** is enabled. The Settings footer also uses the heart. The background and icon are generated artwork; the athlete animations are drawn in code.
@@ -114,7 +129,7 @@ The decorative artwork beside “You move. Relay keeps up.” cycles through gym
 - `Relay/Sync`: background scheduling and persisted upload/checkpoint lifecycle.
 - `Relay/UI`: native tabs, design components, setup and status screens.
 - `RelayTests`, `RelayUITests`: transfer, security, unit conversion, payload and navigation tests.
-- `server`: Relay Hub (Python, FastMCP, SQLite, Docker).
+- `server`: Relay Hub (Python, FastMCP, SQLite, Docker) and its web UI (`server/relay_hub/web`).
 - `scripts/build_catalog.py`: regenerates `Relay/Health/Catalog.json` and `docs/COVERAGE.md` from the HealthKit SDK headers.
 - [Validation evidence](docs/VALIDATION.md).
 

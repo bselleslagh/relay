@@ -1,10 +1,10 @@
 # Relay Hub
 
-Relay Hub is the self-hosted server for the Relay iPhone app. It stores the Apple Health data Relay uploads, serves it to your AI assistant over MCP, and queues meals the assistant logs so Relay can write them back to Apple Health. The assistant never touches your iPhone or Apple Health directly.
+Relay Hub is the self-hosted server for the Relay iPhone app. It stores the Apple Health data Relay uploads, serves it to your AI assistant over MCP and to your browser as a private web UI, and queues meals logged by the assistant or in the browser so Relay can write them back to Apple Health. Neither the assistant nor the browser touches your iPhone or Apple Health directly.
 
 ```text
 AI assistant ──MCP──▶ Relay Hub ◀──upload health data / pull and acknowledge writes── Relay (iPhone) ◀──▶ Apple Health
-                    (SQLite: samples, sleep, workouts, daily statistics, write queue)
+     Browser ──web──▶ (SQLite: samples, sleep, workouts, daily statistics, write queue)
 ```
 
 - **Reading:** Relay uploads every HealthKit quantity type, sleep stages, mindful sessions, stand hours, heart rate notifications, workouts and food entries. It also sends HealthKit's own daily statistics, which merge overlapping sources such as iPhone and Apple Watch, so totals are not double-counted. Deletions in Apple Health are mirrored.
@@ -43,6 +43,7 @@ Data lives in the `relay-hub-data` volume (`/data/relay-hub.sqlite3`). Back it u
 | `RELAY_HUB_TAILSCALE_LOGINS` | empty | Optional comma-separated allowlist of Tailscale Serve identities, e.g. `you@github`. When set, every request except `/healthz` must arrive through Serve from one of these users. Serve strips client-supplied copies of the header. Requests from the host itself or from tagged devices are then refused. |
 | `RELAY_HUB_PAIRING_MINUTES` | `10` | Lifetime of a pairing code. |
 | `RELAY_HUB_PUBLISH_PORT` | `8787` | Host port bound on `127.0.0.1` by `compose.yaml`. |
+| `RELAY_HUB_PUBLIC_URL` | empty | Your hub address, such as `https://<machine>.<tailnet>.ts.net:8443`. Turns on OAuth sign-in, one-click MCP install links, and the Claude Code and Codex plugin. Without it, MCP clients use the token. |
 
 ## Pair the iPhone
 
@@ -58,9 +59,66 @@ This prints a one-time code such as `K7QM-2XRD`. In Relay, tap **Connect your Re
 
 The first sync imports the last 30 days. Choose the last year or all history under **Settings → History** in Relay.
 
+## Web UI
+
+Open your hub address, `https://<machine>.<tailnet>.ts.net:8443`, in a browser on your tailnet. The web UI uses the same look as the Relay app and shows:
+
+- **Today:** steps, active energy, exercise, resting heart rate, last night's sleep and sync freshness, with a seven-day chart and recent workouts.
+- **Data:** every type Relay uploaded, grouped as in the app. Each type has daily totals or averages with their range over 7, 30 or 90 days, a table view, and its latest readings. Sleep shows each night's stages; workouts list every session.
+- **Meals:** daily nutrition, the food log, and meals queued through the hub with their Apple Health status. **Log a meal** queues a meal exactly like the assistant's `log_meal`, and **Cancel** works like `cancel_entry`.
+- **Hub:** sync status, the paired iPhone, connected AI apps, the meal queue and this browser's sign-in. **Connect an AI app** installs Relay Hub in Claude Code, Codex, Cursor, VS Code or any other MCP app, and lists the apps you approved.
+
+The browser calls the same tools as an MCP client, so both always show the same numbers and follow the same rules. Health data itself only comes from Apple Health: the only thing the web UI can add is a meal, which Relay saves to Apple Health on its next sync and then uploads back with the rest of your nutrition.
+
+Sign in with a one-time code:
+
+```sh
+docker compose exec relay-hub relay-hub web-login --name "MacBook"
+```
+
+Enter the code on the sign-in page. Like a pairing code, it works once and expires after `RELAY_HUB_PAIRING_MINUTES`; wrong guesses count toward the same limit as pairing codes.
+
+- The browser gets its own session token in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie. Only its SHA-256 hash is stored. Neither the MCP token nor a device token signs in to the web UI, and a browser session cannot use MCP or the device API.
+- A session ends after 30 days without use, when you sign out, or when you revoke it: `relay-hub web-sessions`, `relay-hub revoke-web-session <id>`.
+- Every page is served with a strict Content Security Policy and cannot be framed. Requests that change something must carry a header that other sites cannot send.
+
 ## Connect an AI assistant
 
-The MCP endpoint is `https://<machine>.<tailnet>.ts.net:8443/mcp` (streamable HTTP, stateless, JSON responses). The machine running the assistant must be on your tailnet. An agent running on the hub host itself can use `http://127.0.0.1:8787/mcp`. Send the token as `Authorization: Bearer <RELAY_HUB_MCP_TOKEN>`. Keep it in your client's secret configuration, never in a repository.
+The MCP endpoint is `https://<machine>.<tailnet>.ts.net:8443/mcp` (streamable HTTP, stateless, JSON responses). The machine running the assistant must be on your tailnet.
+
+### Claude Code and Codex: the Relay Hub plugin
+
+With `RELAY_HUB_PUBLIC_URL` set, open **Hub → Connect an AI app** in the web UI. **Install in Claude Code** and **Install in Codex** open the agent with the install command typed in (`claude-cli://` and `codex://` links); the page also shows the commands to paste into a terminal:
+
+```sh
+claude plugin install relay-hub --marketplace https://<machine>.<tailnet>.ts.net:8443/agents.git
+
+codex plugin marketplace add https://<machine>.<tailnet>.ts.net:8443/agents.git
+codex plugin add relay-hub@relay-hub
+```
+
+The hub serves this marketplace itself, as a read-only Git repository at `/agents.git`. Its one plugin, `relay-hub`, holds the MCP server and a `health` skill that teaches the agent to check sync freshness, prefer daily statistics, keep units, log meals safely and keep health data out of code and commits. It contains no secret.
+
+Then sign in once: in Claude Code run `/mcp`, choose `relay-hub` and pick Authenticate; in Codex run `codex mcp login relay-hub`. Your browser opens the hub, where you approve the agent while signed in to the web UI.
+
+- The hub is its own OAuth 2.1 authorization server: apps register themselves, use PKCE, and may only return to the computer they run on (`http://localhost` or `http://127.0.0.1` redirect URIs).
+- Each approval is one grant with its own tokens. Access tokens last an hour and refresh tokens rotate on every use; only their hashes are stored. An app unused for 90 days signs in again.
+- **Hub → Connect an AI app** lists connected apps and disconnects them, as do `relay-hub agents` and `relay-hub revoke-agent <id>`.
+
+### Other MCP apps, with OAuth
+
+On **Hub → Connect an AI app**, **Other MCP apps** provides the hub's `/mcp` URL with a copy button and ready-to-use setup for clients that sign in with OAuth:
+
+- **Cursor:** one-click `cursor://anysphere.cursor-deeplink/mcp/install?...` button or `~/.cursor/mcp.json` (`url`). Cursor may send its web callback instead of its `localhost` one, which the hub refuses; if sign-in fails, use the token with `${env:RELAY_HUB_MCP_TOKEN}`.
+- **VS Code:** one-click `vscode:mcp/install?...` button or `mcp.json` (`servers` with `"type": "http"` and `url`). The Copilot CLI reads `~/.copilot/mcp-config.json` instead; use the standard block there.
+- **Gemini CLI:** `gemini mcp add --transport http --scope user relay-hub <hub>/mcp` or `~/.gemini/settings.json` (`httpUrl`), then `/mcp auth relay-hub`.
+- **Windsurf:** the file that Cascade's **Open MCP config file** opens (`serverUrl`).
+- **Claude Desktop:** `claude_desktop_config.json` with `npx -y mcp-remote <hub>/mcp` (Node.js 20.18.1 or later) so the connection and loopback OAuth callback stay on your tailnet computer rather than Anthropic's cloud servers.
+- **Any other MCP app:** a standard `mcpServers` JSON block (`"type": "http"`, `url`).
+
+### Any MCP client, with the token
+
+Clients without OAuth, or an agent on the hub host itself (`http://127.0.0.1:8787/mcp`), send the token as `Authorization: Bearer <RELAY_HUB_MCP_TOKEN>`. Keep it in your client's secret configuration, never in a repository.
 
 Claude Code:
 
@@ -129,6 +187,24 @@ Each meal becomes one `HKCorrelationTypeIdentifierFood` entry with one quantity 
 
 Before saving, Relay looks for an existing entry with the same `RelayWriteID` and acknowledges that one instead. A crash between saving and acknowledging therefore never creates a duplicate. Relay requests write access only for the six writable types. If access is missing, entries stay `pending` and `get_sync_status` shows the reported access.
 
+## Web routes
+
+Used by the web UI. All routes are same-origin; `POST` routes require the header `X-Relay-Hub: web`.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /` and `GET /web/<file>` | The page and its assets, which contain no data. |
+| `GET /web/api/session` | `{"signed_in"}`, plus `name`, `time_zone` and `version` when signed in. |
+| `POST /web/api/sign-in` | `{"code"}` → `201` and the session cookie; `403` invalid code; `429` too many wrong codes. |
+| `POST /web/api/sign-out` | Ends this browser's session. |
+| `POST /web/api/tools/<tool>` | Calls one of the MCP tools above with a JSON object of arguments and returns its result. `401` without a session; `400`/`422` with `{"error"}` for invalid arguments. |
+| `GET /web/api/agents` | Connected apps, the MCP address, one-click install links and client configurations, and the plugin marketplace address. |
+| `POST /web/api/agents/<id>/revoke` | Disconnects an agent. |
+| `GET /web/api/connect/<request>` | An agent's pending sign-in: its name and where the browser returns. `404` once answered or after 10 minutes. |
+| `POST /web/api/connect/<request>` | `{"allow": true\|false}` → `{"redirect"}`, the agent's own address with a one-time code, or `access_denied`. |
+
+With `RELAY_HUB_PUBLIC_URL` set, the hub also serves OAuth discovery (`/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource/mcp`), `/register`, `/authorize`, `/token` and `/revoke`, and the plugin marketplace at `/agents.git` (Git smart HTTP, fetch only).
+
 ## Device API
 
 Used by the Relay app. All routes except `/healthz` and `/v1/pair` need `Authorization: Bearer <device token>`.
@@ -182,3 +258,7 @@ RELAY_HUB_MCP_TOKEN=$(openssl rand -hex 32) RELAY_HUB_DATABASE=./dev.sqlite3 uv 
 ```
 
 The tests use temporary SQLite files, the in-memory FastMCP client and Starlette's test client. They never contact a network service. `RelayTests/HubTests.swift` checks that the app's nutrient catalog matches `relay_hub/nutrients.py`.
+
+The web UI lives in `relay_hub/web`: plain HTML, CSS and JavaScript modules with no build step and no external requests. The server reads these files at startup, so restart `relay-hub serve` after editing them. Sign in to a development server with `RELAY_HUB_DATABASE=./dev.sqlite3 uv run relay-hub web-login` and open `http://127.0.0.1:8787`.
+
+To try agent sign-in and the plugin locally, add `RELAY_HUB_PUBLIC_URL=http://127.0.0.1:8787` when you start the server; plain `http` is accepted for `localhost` and `127.0.0.1` only. The plugin's files live in `relay_hub/plugin` (the skill) and `relay_hub/agents.py` (manifests and the Git repository). Their version follows their content, so agents pick up changes with `claude plugin marketplace update` or `codex plugin marketplace upgrade`.

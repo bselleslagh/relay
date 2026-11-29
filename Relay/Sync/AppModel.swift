@@ -13,6 +13,11 @@ final class AppModel {
     var connected = false
     var serverText = ""
     var deviceName = ""
+    private(set) var serverKind = ServerKind.relayHub
+    var isHub: Bool { serverKind == .relayHub }
+    var serverTitle: String { serverKind.title }
+    var entries: [HealthEntry] { isHub ? HealthCatalog.entries : WearablesCatalog.entries }
+    var coverageLimits: String { isHub ? HealthCatalog.limitations : WearablesCatalog.limitations }
     var automatic = true
     var wifiOnly = false
     var healthRequested = false
@@ -34,33 +39,43 @@ final class AppModel {
     var healthNeedsReview = false
     @ObservationIgnored let health = HealthReader()
     @ObservationIgnored let writer = HealthWriter()
-    @ObservationIgnored let client = HubClient()
-    @ObservationIgnored private let vault = KeychainStore()
+    @ObservationIgnored let client: HubClient
+    @ObservationIgnored let wearables: WearablesClient
+    @ObservationIgnored private let wearablesVault: any WearablesCredentialStore
+    @ObservationIgnored private let vault: any CredentialStore
     @ObservationIgnored private var disk: SyncStore?
     @ObservationIgnored private var work: Task<Bool, Never>?
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var monitor: NWPathMonitor?
-    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let diskDirectory: URL?
     @ObservationIgnored private var credentialFailure = false
     @ObservationIgnored private var observerBackgroundTask = UIBackgroundTaskIdentifier.invalid
     static let pageSize = 500
     /// Workouts carry events, so their pages stay small enough for one request.
     static let workoutPageSize = 50
     static let statsBatch = 1_000
-    static var healthSignature: String {
-        let ids = HealthCatalog.readTypes.map(\.identifier) + HealthCatalog.writeTypes.map { "write:" + $0.identifier }
+    var healthSignature: String {
+        let reads = isHub ? HealthCatalog.readTypes : WearablesCatalog.readTypes
+        let writes: Set<HKSampleType> = isHub ? HealthCatalog.writeTypes : []
+        let ids = reads.map(\.identifier) + writes.map { "write:" + $0.identifier }
         return SHA256.hash(data: Data(ids.sorted().joined(separator: ",").utf8)).map { String(format: "%02x", $0) }.joined()
     }
     static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0" }
 
-    init(demo: Bool = ProcessInfo.processInfo.arguments.contains("--demo")) {
+    init(demo: Bool = ProcessInfo.processInfo.arguments.contains("--demo"),
+         defaults: UserDefaults = .standard, vault: any CredentialStore = KeychainStore(),
+         wearablesVault: any WearablesCredentialStore = WearablesKeychainStore(), directory: URL? = nil) {
+        self.defaults = defaults; self.vault = vault; self.wearablesVault = wearablesVault; diskDirectory = directory
+        client = HubClient(vault: vault); wearables = WearablesClient(vault: wearablesVault)
         isDemo = demo
         if demo {
-            serverText = "https://hub.example.com"; deviceName = "iPhone"
+            if ProcessInfo.processInfo.arguments.contains("--open-wearables") { serverKind = .openWearables }
+            serverText = isHub ? "https://hub.example.com" : "https://health.example.com"; deviceName = "iPhone"
             connected = true; healthRequested = true; serverReachable = true; writeAccess = .authorized
             state.sentToday = 1284; state.totalSent = 1284; state.lastAccepted = Date()
             state.sentByGroup = [.activity: 684, .vitals: 348, .sleep: 28, .workouts: 1, .body: 223]
-            state.initialScanCompleted = Set(HealthCatalog.entries.map(\.id))
+            state.initialScanCompleted = Set(entries.map(\.id))
             state.activity = [WriteActivity(id: "demo", title: "Chicken salad · 610 kcal", detail: "Saved to Apple Health", outcome: .saved, date: Date())]
             return
         }
@@ -68,14 +83,11 @@ final class AppModel {
         wifiOnly = defaults.bool(forKey: "wifiOnly")
         healthRequested = defaults.bool(forKey: "healthRequested")
         serverText = defaults.string(forKey: "server") ?? ""
-        healthNeedsReview = healthRequested && defaults.string(forKey: "healthSignature") != Self.healthSignature
-        KeychainStore.removeLegacyConnection()
-        SyncStore.removeLegacyCheckpoints()
         restore()
     }
     var sentToday: Int { Calendar.current.isDateInToday(state.day) ? state.sentToday : 0 }
     var pendingCount: Int { state.pending?.recordCount ?? 0 }
-    var historyComplete: Bool { Set(HealthCatalog.entries.map(\.id)).isSubset(of: state.initialScanCompleted) }
+    var historyComplete: Bool { Set(entries.map(\.id)).isSubset(of: state.initialScanCompleted) }
     var heading: String {
         if isDemo { return "In sync." }
         if !connected { return "A home for\nyour health." }
@@ -88,14 +100,14 @@ final class AppModel {
     }
     var subtitle: String {
         if isDemo { return "Your health data, safely home." }
-        if !connected { return "Connect Apple Health to your own Relay Hub." }
+        if !connected { return "Choose Relay Hub or Open Wearables for your health data." }
         if !healthRequested { return "Choose what Relay can read in Apple Health." }
         if healthNeedsReview { return "Relay can now read more of Apple Health. Review Health access." }
         if busy { return "Sending \(currentType.lowercased())…" }
         if errorMessage != nil { return "Sync paused. Your saved progress is kept for retry." }
         if !typeIssues.isEmpty { return "Some health types need attention. Other data can still sync." }
         if !automatic { return "Automatic sync is paused. Manual sync is available." }
-        if state.lastAccepted != nil { return "Your latest records are on your Relay Hub." }
+        if state.lastAccepted != nil { return "Your latest records were sent to \(serverTitle)." }
         return "Only the health data you choose is shared."
     }
     var serverStatus: String {
@@ -121,12 +133,25 @@ final class AppModel {
     }
     private func restore() {
         do {
-            if let credentials = try vault.read() {
-                disk = try SyncStore(account: credentials); state = try disk!.load()
-                typeIssues = state.preparationIssues ?? [:]
+            let preferred = defaults.string(forKey: "serverKind").flatMap(ServerKind.init(rawValue:))
+            // Do not let an unused backend's stale credentials block the selected connection.
+            let hub = preferred == .openWearables ? nil : try vault.read()
+            let legacy = preferred == .openWearables || (preferred == nil && hub == nil) ? try wearablesVault.read() : nil
+            serverKind = ServerKind.restored(preferred: preferred, hasHub: hub != nil, hasWearables: legacy != nil)
+            if isHub, let credentials = hub {
+                disk = try SyncStore(account: credentials, directory: diskDirectory)
                 serverText = credentials.server.url.absoluteString; deviceName = credentials.name; connected = true
-                writeAccess = writer.access
+            } else if !isHub, let credentials = legacy {
+                disk = try SyncStore(account: credentials, directory: diskDirectory)
+                serverText = credentials.server.url.absoluteString; deviceName = UIDevice.current.name; connected = true
             }
+            if let disk {
+                state = try disk.load(); typeIssues = state.preparationIssues ?? [:]
+            }
+            let signature = defaults.string(forKey: "healthSignature." + serverKind.rawValue)
+                ?? (isHub ? defaults.string(forKey: "healthSignature") : healthSignature)
+            healthNeedsReview = healthRequested && signature != healthSignature
+            writeAccess = isHub ? writer.access : .notDetermined
             credentialFailure = false
         } catch { credentialFailure = true; errorMessage = error.localizedDescription }
     }
@@ -134,7 +159,7 @@ final class AppModel {
     func foreground() {
         guard !isDemo else { return }
         if credentialFailure { restore(); configureAutomatic() }
-        writeAccess = writer.access
+        writeAccess = isHub ? writer.access : .notDetermined
         poller?.cancel()
         poller = Task { [weak self] in
             while !Task.isCancelled {
@@ -155,24 +180,37 @@ final class AppModel {
         defer { pairing = false }
         do {
             let server = try ServerAddress(address)
-            try await client.check(server: server)
-            let credentials = try await client.pair(server: server, code: code, deviceName: UIDevice.current.name)
-            disk = try SyncStore(account: credentials); state = try disk!.load()
-            serverText = server.url.absoluteString; deviceName = credentials.name; defaults.set(serverText, forKey: "server")
+            if isHub {
+                try await client.check(server: server)
+                let credentials = try await client.pair(server: server, code: code, deviceName: UIDevice.current.name)
+                disk = try SyncStore(account: credentials, directory: diskDirectory); deviceName = credentials.name
+            } else {
+                try await wearables.check(server: server)
+                let credentials = try await wearables.pair(server: server, code: code)
+                disk = try SyncStore(account: credentials, directory: diskDirectory); deviceName = UIDevice.current.name
+            }
+            defaults.set(serverKind.rawValue, forKey: "serverKind")
+            state = try disk!.load(); typeIssues = state.preparationIssues ?? [:]
+            credentialFailure = false
+            serverText = server.url.absoluteString; defaults.set(serverText, forKey: "server")
             connected = true; serverReachable = true
             configureAutomatic()
             if healthRequested { _ = await sync() }
         } catch { errorMessage = friendly(error) }
     }
+    func selectServerKind(_ kind: ServerKind) {
+        guard !connected, !pairing, !busy, !isDemo else { return }
+        serverKind = kind; errorMessage = nil; notShared = []
+    }
     func authorize() async {
         guard !isDemo else { return }
         errorMessage = nil
         do {
-            try await health.authorize()
+            try await health.authorize(serverKind: serverKind)
             // Completion means the permission sheet completed, not that read access was granted.
             healthRequested = true; defaults.set(true, forKey: "healthRequested")
-            healthNeedsReview = false; defaults.set(Self.healthSignature, forKey: "healthSignature")
-            writeAccess = writer.access
+            healthNeedsReview = false; defaults.set(healthSignature, forKey: "healthSignature." + serverKind.rawValue)
+            writeAccess = isHub ? writer.access : .notDetermined
             configureAutomatic()
             _ = await sync()
         } catch { errorMessage = friendly(error) }
@@ -180,7 +218,12 @@ final class AppModel {
     func checkConnection() async {
         guard !isDemo else { return }
         do {
-            _ = try await client.status(); serverReachable = true
+            if isHub { _ = try await client.status() }
+            else {
+                guard let credentials = try wearablesVault.read() else { throw RelayError.notConnected }
+                try await wearables.check(server: credentials.server)
+            }
+            serverReachable = true
             lastCheck = Date(); errorMessage = nil
         } catch { serverReachable = false; errorMessage = friendly(error) }
     }
@@ -202,7 +245,7 @@ final class AppModel {
         guard !isDemo else { return }
         let enabled = connected && automatic && healthRequested
         if enabled {
-            health.observe { [weak self] completion in
+            health.observe(entries: entries) { [weak self] completion in
                 guard let self else { completion(); return }
                 if self.observerBackgroundTask == .invalid {
                     self.observerBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Relay health delivery") { [weak self] in
@@ -244,12 +287,15 @@ final class AppModel {
         busy = true; errorMessage = nil; typeIssues = state.preparationIssues ?? [:]
         defer { busy = false; currentType = "" }
         let deadline = background ? Date().addingTimeInterval(20) : Date.distantFuture
-        let entries = HealthCatalog.entries
+        let entries = self.entries
+        let sessionID = UUID().uuidString
         var finished = Set<String>()
         do {
-            try await client.registerTypes(HealthCatalog.registration, wifiOnly: wifiOnly)
-            serverReachable = true
-            try await applyWrites(disk: disk)
+            if isHub {
+                try await client.registerTypes(HealthCatalog.registration, wifiOnly: wifiOnly)
+                try await applyWrites(disk: disk)
+                serverReachable = true
+            }
             if state.historyStart == nil, let start = state.window.start(at: Date()) {
                 state.historyStart = start; try disk.save(state)
             }
@@ -265,7 +311,7 @@ final class AppModel {
                 if finished.contains(entry.id) { continue }
                 currentType = entry.title
                 notShared.remove(entry.id)
-                let limit = entry.type is HKWorkoutType ? Self.workoutPageSize : Self.pageSize
+                let limit = isHub ? (entry.type is HKWorkoutType ? Self.workoutPageSize : Self.pageSize) : 200
                 let page: HealthPage
                 do { page = try await health.page(entry: entry, startingAt: state.historyStart, anchor: state.anchors[entry.id], limit: limit) }
                 catch is CancellationError { throw CancellationError() }
@@ -278,7 +324,9 @@ final class AppModel {
                 }
                 try Task.checkCancellation()
                 var next = state
-                let prepared = next.preparePage(page, entry: entry)
+                let prepared = isHub ? next.preparePage(page, entry: entry)
+                    : next.prepareWearablesPage(page, entry: entry, sessionID: sessionID,
+                                                historical: !state.initialScanCompleted.contains(entry.id))
                 // Persist both batches and per-type issues before continuing.
                 try disk.save(next); state = next
                 guard prepared else {
@@ -288,7 +336,7 @@ final class AppModel {
                 }
                 typeIssues[entry.id] = nil
                 // Long imports send statistics as they go, so the saved checkpoint stays small.
-                if state.statsDays.values.reduce(0, { $0 + $1.count }) > 2 * Self.statsBatch {
+                if isHub && state.statsDays.values.reduce(0, { $0 + $1.count }) > 2 * Self.statsBatch {
                     try await uploadStatistics(until: deadline, disk: disk)
                 }
                 if page.count < limit {
@@ -299,11 +347,11 @@ final class AppModel {
             }
             // Drain the final collected page even when all types reached their end.
             if state.pending != nil, !Task.isCancelled, Date() < deadline { try await deliverPending(disk: disk) }
-            try await uploadStatistics(until: deadline, disk: disk)
+            if isHub { try await uploadStatistics(until: deadline, disk: disk) }
             if finished.count == entries.count && typeIssues.isEmpty && state.pending == nil && state.statsDays.isEmpty {
                 state.lastScan = Date()
                 // Lets the hub tell "nothing new" apart from "not synced recently".
-                try await client.markCaughtUp(wifiOnly: wifiOnly)
+                if isHub { try await client.markCaughtUp(wifiOnly: wifiOnly) }
             }
             try disk.save(state)
             BackgroundCoordinator.schedule(enabled: automatic)
@@ -321,6 +369,13 @@ final class AppModel {
         }
     }
     private func deliverPending(disk: SyncStore) async throws {
+        if !isHub {
+            state = try await PendingDelivery.deliver(state, upload: { batch in
+                try await self.wearables.upload(batch, wifiOnly: self.wifiOnly)
+                self.serverReachable = true
+            }, persist: disk.save)
+            return
+        }
         var receipt: UploadReceipt?
         do {
             state = try await PendingDelivery.deliver(state, upload: { batch in
@@ -429,7 +484,9 @@ final class AppModel {
         poller?.cancel(); cancelWork()
         _ = await work?.value
         do {
-            try vault.clear(); connected = false; disk = nil; state = SyncState()
+            if isHub { try vault.clear() } else { try wearablesVault.clear() }
+            connected = false; disk = nil; state = SyncState(); typeIssues = [:]; notShared = []
+            healthNeedsReview = false; deviceName = ""; writeAccess = .notDetermined
             healthRequested = false; defaults.set(false, forKey: "healthRequested")
             serverReachable = nil; errorMessage = nil; waitingForAccess = 0; configureAutomatic()
         } catch { errorMessage = friendly(error) }
@@ -445,7 +502,7 @@ final class AppModel {
     }
     private func friendly(_ error: Error) -> String {
         if (error as NSError).domain == NSURLErrorDomain {
-            return "Your Relay Hub couldn’t be reached. Check that this iPhone is on your tailnet. Pending uploads stay on this iPhone."
+            return "Your \(serverTitle) couldn’t be reached. Check your network or Tailscale connection. Pending uploads stay on this iPhone."
         }
         if let error = error as? HKError, error.code == .errorDatabaseInaccessible {
             return "Apple Health is locked. Relay continues after you unlock your iPhone."

@@ -8,20 +8,21 @@ protocol CredentialStore {
     func clear() throws
 }
 
-struct KeychainStore: CredentialStore {
+private struct KeychainRecord<Value: Codable> {
     private static func query(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: AppIdentity.bundleID, kSecAttrAccount as String: account]
     }
-    private let query = Self.query("relay-hub")
-    func read() throws -> Credentials? {
+    let account: String
+    private var query: [String: Any] { Self.query(account) }
+    func read() throws -> Value? {
         var q = query; q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(q as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = item as? Data else { throw RelayError.storage }
-        return try JSONDecoder().decode(Credentials.self, from: data)
+        return try JSONDecoder().decode(Value.self, from: data)
     }
-    func save(_ credentials: Credentials) throws {
+    func save(_ credentials: Value) throws {
         let data = try JSONEncoder().encode(credentials)
         let attributes: [String: Any] = [kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
@@ -35,15 +36,27 @@ struct KeychainStore: CredentialStore {
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw RelayError.storage }
     }
-    /// Earlier versions stored Open Wearables tokens under "connection". They are no longer used.
-    static func removeLegacyConnection() {
-        SecItemDelete(query("connection") as CFDictionary)
-    }
+}
+
+struct KeychainStore: CredentialStore {
+    private let record = KeychainRecord<Credentials>(account: "relay-hub")
+    func read() throws -> Credentials? { try record.read() }
+    func save(_ credentials: Credentials) throws { try record.save(credentials) }
+    func clear() throws { try record.clear() }
+}
+
+struct WearablesKeychainStore: WearablesCredentialStore {
+    private let record = KeychainRecord<WearablesCredentials>(account: "connection")
+    func read() throws -> WearablesCredentials? { try record.read() }
+    func save(_ credentials: WearablesCredentials) throws { try record.save(credentials) }
+    func clear() throws { try record.clear() }
 }
 
 final class SyncStore {
     private let file: URL
+    private let kind: ServerKind
     init(account: Credentials, directory: URL? = nil) throws {
+        kind = .relayHub
         let hash = SHA256.hash(data: Data((account.server.url.absoluteString + "/" + account.deviceID).utf8))
             .map { String(format: "%02x", $0) }.joined()
         let directory = try Self.directory(directory)
@@ -57,18 +70,26 @@ final class SyncStore {
         try directory.setResourceValues(values)
         return directory
     }
-    /// Checkpoints from earlier versions could hold unsent health records for another server; they are deleted.
-    static func removeLegacyCheckpoints(directory: URL? = nil) {
-        guard let directory = try? Self.directory(directory),
-              let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
-        for file in files where file.pathExtension == "json" && !file.lastPathComponent.hasPrefix("sync-") {
-            try? FileManager.default.removeItem(at: file)
-        }
+    init(account: WearablesCredentials, directory: URL? = nil) throws {
+        kind = .openWearables
+        let hash = SHA256.hash(data: Data((account.server.url.absoluteString + "/" + account.userID).utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        file = try Self.directory(directory).appendingPathComponent(hash + ".json")
     }
     func load() throws -> SyncState {
-        guard FileManager.default.fileExists(atPath: file.path) else { return SyncState() }
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            var empty = SyncState()
+            if kind == .openWearables { empty.historyWindow = HistoryWindow.all.rawValue }
+            return empty
+        }
         // A damaged or locked checkpoint must never silently become an empty checkpoint.
-        return try JSONDecoder().decode(SyncState.self, from: Data(contentsOf: file))
+        let data = try Data(contentsOf: file)
+        var state = try JSONDecoder().decode(SyncState.self, from: data)
+        if kind == .openWearables,
+           (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["historyWindow"] == nil {
+            state.historyWindow = HistoryWindow.all.rawValue
+        }
+        return state
     }
     func save(_ state: SyncState) throws {
         let data = try JSONEncoder().encode(state)

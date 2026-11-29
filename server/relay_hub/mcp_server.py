@@ -16,6 +16,7 @@ from pydantic import Field
 
 from . import meals, nutrition, summaries
 from .config import Settings
+from .oauth import HubAuth
 from .store import ACTIONABLE, ConflictError, NotFoundError, Store, WriteStatus
 
 STATUS_MEANING = {
@@ -86,12 +87,11 @@ def present(entry: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_mcp(store: Store, settings: Settings, *, auth: bool = True) -> FastMCP:
-    mcp = FastMCP(
-        "relay-hub",
-        instructions=INSTRUCTIONS,
-        auth=StaticTokenVerifier(settings.mcp_token) if auth else None,
-        mask_error_details=True,
-    )
+    # With a public address, agents can sign in with OAuth as well as with the static token.
+    provider: TokenVerifier | HubAuth | None = None
+    if auth:
+        provider = HubAuth(store, settings) if settings.public_url else StaticTokenVerifier(settings.mcp_token)
+    mcp = FastMCP("relay-hub", instructions=INSTRUCTIONS, auth=provider, mask_error_details=True)
 
     def today() -> date:
         return store.now().astimezone(settings.zone).date()

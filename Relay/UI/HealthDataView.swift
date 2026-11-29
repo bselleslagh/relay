@@ -26,7 +26,7 @@ struct HealthDataView: View {
                     Divider().padding(.horizontal, 18)
                     Button { sheet = .health } label: { RelayRow(title: "Manage Health access", symbol: "lock") }
                 }.smoked().buttonStyle(.plain)
-                Text("Only data you allow is shared, and only with your own Relay Hub.")
+                Text("Only data you allow is shared with your \(model.serverTitle).")
                     .font(.caption).foregroundStyle(RelayTheme.muted).padding(.horizontal, 6)
             }.padding(.horizontal, 22).padding(.bottom, 28)
         }.relayScreen()
@@ -38,11 +38,12 @@ struct HealthDataView: View {
 }
 
 struct CategoryDetailView: View {
+    @Environment(AppModel.self) private var model
     let group: HealthGroup
     var body: some View {
         List {
             Section {
-                ForEach(HealthCatalog.entries.filter { $0.group == group }) { entry in
+                ForEach(model.entries.filter { $0.group == group }) { entry in
                     Label(entry.title, systemImage: group.symbol)
                 }
             } footer: {

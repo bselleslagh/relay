@@ -40,6 +40,51 @@ pub trait DesktopBackend: Send + Sync + 'static {
     fn copy_text(&self, text: &str) -> Result<(), String>;
     /// Restart the embedded hub, for example after Tailscale Serve changed the public address.
     fn restart(&self) -> Result<(), String>;
+    /// Stop serving external iPhone/MCP traffic while keeping the desktop window open.
+    fn stop_server(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Resume serving external iPhone/MCP traffic after stopping.
+    fn start_server(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Choose whether closing the desktop window hides to the menu bar/tray (`true`) or quits (`false`).
+    fn set_run_in_background(&self, enabled: bool) -> Result<(), String> {
+        let _ = enabled;
+        Ok(())
+    }
+    /// Enable or disable launching Relay Hub automatically when the user logs in.
+    fn set_launch_at_login(&self, enabled: bool) -> Result<(), String> {
+        let _ = enabled;
+        Ok(())
+    }
+    /// Check GitHub Releases for a newer signed desktop version.
+    fn check_update(&self) -> Result<Value, String> {
+        Ok(json!({
+            "available": false,
+            "current_version": crate::VERSION,
+        }))
+    }
+    /// Download, verify and install an available desktop update, then restart the app.
+    fn install_update(&self) -> Result<(), String> {
+        Err("In-app updates are only available in the desktop app.".into())
+    }
+    /// Stop the hub and exit the desktop app.
+    fn quit_app(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Minimize the desktop window.
+    fn minimize_window(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Close (hide to tray/menu bar) the desktop window.
+    fn close_window(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Begin dragging the frameless desktop window from its custom header.
+    fn start_dragging(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// How the hub knows its own desktop window.
@@ -73,6 +118,10 @@ impl DesktopMode {
 
     pub fn stdio_command(&self) -> Option<&[String]> {
         self.stdio_command.as_deref()
+    }
+
+    pub fn backend(&self) -> &Arc<dyn DesktopBackend> {
+        &self.backend
     }
 
     pub fn accepts(&self, token: &str) -> bool {
@@ -452,6 +501,131 @@ pub async fn restart(State(state): State<AppState>, headers: HeaderMap) -> Respo
         Ok(backend) => {
             action(backend, |backend| {
                 backend.restart().map(|()| json!({"ok": true, "restarting": true}))
+            })
+            .await
+        }
+        Err(response) => response,
+    }
+}
+
+pub async fn stop_server(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match desktop_viewer(&state, &headers, true).await {
+        Ok(backend) => {
+            action(backend, |backend| {
+                backend.stop_server().map(|()| json!({"ok": true, "running": false}))
+            })
+            .await
+        }
+        Err(response) => response,
+    }
+}
+
+pub async fn start_server(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match desktop_viewer(&state, &headers, true).await {
+        Ok(backend) => {
+            action(backend, |backend| {
+                backend.start_server().map(|()| json!({"ok": true, "running": true}))
+            })
+            .await
+        }
+        Err(response) => response,
+    }
+}
+
+pub async fn set_run_in_background(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Response {
+    let backend = match desktop_viewer(&state, &headers, true).await {
+        Ok(backend) => backend,
+        Err(response) => return response,
+    };
+    let body = read_json(&headers, body).await.unwrap_or(Value::Null);
+    let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "Choose whether Relay Hub keeps running in the background.",
+        );
+    };
+    action(backend, move |backend| {
+        backend
+            .set_run_in_background(enabled)
+            .map(|()| json!({"ok": true, "run_in_background": enabled}))
+    })
+    .await
+}
+
+pub async fn set_launch_at_login(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Response {
+    let backend = match desktop_viewer(&state, &headers, true).await {
+        Ok(backend) => backend,
+        Err(response) => return response,
+    };
+    let body = read_json(&headers, body).await.unwrap_or(Value::Null);
+    let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+        return failure(StatusCode::BAD_REQUEST, "Choose whether Relay Hub starts at login.");
+    };
+    action(backend, move |backend| {
+        backend
+            .set_launch_at_login(enabled)
+            .map(|()| json!({"ok": true, "launch_at_login": enabled}))
+    })
+    .await
+}
+
+pub async fn check_update(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match desktop_viewer(&state, &headers, true).await {
+        Ok(backend) => action(backend, |backend| backend.check_update()).await,
+        Err(response) => response,
+    }
+}
+
+pub async fn install_update(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match desktop_viewer(&state, &headers, true).await {
+        Ok(backend) => {
+            action(backend, |backend| {
+                backend
+                    .install_update()
+                    .map(|()| json!({"ok": true, "restarting": true}))
+            })
+            .await
+        }
+        Err(response) => response,
+    }
+}
+
+pub async fn quit_app(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match desktop_viewer(&state, &headers, true).await {
+        Ok(backend) => {
+            action(backend, |backend| {
+                backend.quit_app().map(|()| json!({"ok": true, "quitting": true}))
+            })
+            .await
+        }
+        Err(response) => response,
+    }
+}
+
+pub async fn minimize_window(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match desktop_viewer(&state, &headers, true).await {
+        Ok(backend) => {
+            action(backend, |backend| {
+                backend.minimize_window().map(|()| json!({"ok": true}))
+            })
+            .await
+        }
+        Err(response) => response,
+    }
+}
+
+pub async fn close_window(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match desktop_viewer(&state, &headers, true).await {
+        Ok(backend) => action(backend, |backend| backend.close_window().map(|()| json!({"ok": true}))).await,
+        Err(response) => response,
+    }
+}
+
+pub async fn start_dragging(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match desktop_viewer(&state, &headers, true).await {
+        Ok(backend) => {
+            action(backend, |backend| {
+                backend.start_dragging().map(|()| json!({"ok": true}))
             })
             .await
         }

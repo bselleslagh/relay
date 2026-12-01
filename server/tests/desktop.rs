@@ -69,6 +69,46 @@ impl DesktopBackend for Backend {
         self.record("restart".into());
         Ok(())
     }
+    fn stop_server(&self) -> Result<(), String> {
+        self.record("stop".into());
+        Ok(())
+    }
+    fn start_server(&self) -> Result<(), String> {
+        self.record("start".into());
+        Ok(())
+    }
+    fn set_run_in_background(&self, enabled: bool) -> Result<(), String> {
+        self.record(format!("background {enabled}"));
+        Ok(())
+    }
+    fn set_launch_at_login(&self, enabled: bool) -> Result<(), String> {
+        self.record(format!("autostart {enabled}"));
+        Ok(())
+    }
+    fn check_update(&self) -> Result<Value, String> {
+        self.record("check_update".into());
+        Ok(json!({"available": true, "version": "0.2.0", "current_version": "0.1.0"}))
+    }
+    fn install_update(&self) -> Result<(), String> {
+        self.record("install_update".into());
+        Ok(())
+    }
+    fn quit_app(&self) -> Result<(), String> {
+        self.record("quit".into());
+        Ok(())
+    }
+    fn minimize_window(&self) -> Result<(), String> {
+        self.record("minimize".into());
+        Ok(())
+    }
+    fn close_window(&self) -> Result<(), String> {
+        self.record("close".into());
+        Ok(())
+    }
+    fn start_dragging(&self) -> Result<(), String> {
+        self.record("drag".into());
+        Ok(())
+    }
 }
 
 fn desktop_hub(env: &Env, backend: Arc<Backend>) -> axum::Router {
@@ -310,6 +350,90 @@ async fn the_window_runs_desktop_actions() -> TestResult {
         .post_json("/web/api/desktop/copy", json!({"text": "hello"}), &[WEB])
         .await;
     window.post_json("/web/api/desktop/restart", json!({}), &[WEB]).await;
+    assert_eq!(
+        window
+            .post_json("/web/api/desktop/stop", json!({}), &[WEB])
+            .await
+            .json()["running"],
+        false
+    );
+    assert_eq!(
+        window
+            .post_json("/web/api/desktop/start", json!({}), &[WEB])
+            .await
+            .json()["running"],
+        true
+    );
+    assert_eq!(
+        window
+            .post_json("/web/api/desktop/background", json!({}), &[WEB])
+            .await
+            .code(),
+        400
+    );
+    assert_eq!(
+        window
+            .post_json("/web/api/desktop/background", json!({"enabled": false}), &[WEB])
+            .await
+            .json()["run_in_background"],
+        false
+    );
+    assert_eq!(
+        window
+            .post_json("/web/api/desktop/autostart", json!({"enabled": true}), &[WEB])
+            .await
+            .json()["launch_at_login"],
+        true
+    );
+    assert_eq!(
+        window
+            .post_json("/web/api/desktop/updates/check", json!({}), &[WEB])
+            .await
+            .json()["version"],
+        "0.2.0"
+    );
+    assert_eq!(
+        window
+            .post_json("/web/api/desktop/updates/install", json!({}), &[WEB])
+            .await
+            .json()["restarting"],
+        true
+    );
+    assert_eq!(
+        window
+            .post_json("/web/api/desktop/quit", json!({}), &[WEB])
+            .await
+            .json()["quitting"],
+        true
+    );
+    assert_eq!(
+        window
+            .post_json("/web/api/desktop/window/minimize", json!({}), &[])
+            .await
+            .code(),
+        403
+    );
+    assert_eq!(
+        window
+            .post_json("/web/api/desktop/window/minimize", json!({}), &[WEB])
+            .await
+            .code(),
+        200
+    );
+    assert_eq!(
+        window
+            .post_json("/web/api/desktop/window/close", json!({}), &[WEB])
+            .await
+            .code(),
+        200
+    );
+    assert_eq!(
+        window
+            .post_json("/web/api/desktop/window/drag", json!({}), &[WEB])
+            .await
+            .code(),
+        200
+    );
     let signed = window
         .post_json("/web/api/desktop/browser-sign-in", json!({}), &[WEB])
         .await
@@ -328,6 +452,16 @@ async fn the_window_runs_desktop_actions() -> TestResult {
             "open claude-cli://open?q=x".into(),
             "copy hello".into(),
             "restart".into(),
+            "stop".into(),
+            "start".into(),
+            "background false".into(),
+            "autostart true".into(),
+            "check_update".into(),
+            "install_update".into(),
+            "quit".into(),
+            "minimize".into(),
+            "close".into(),
+            "drag".into(),
             format!("open {url}"),
         ]
     );
@@ -368,5 +502,50 @@ async fn without_desktop_mode_there_are_no_desktop_routes() -> TestResult {
         404
     );
     assert_eq!(client.get("/web/api/desktop").await.code(), 404);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopped_server_refuses_external_traffic_but_keeps_desktop_controls_open() -> TestResult {
+    let env = Env::with_public_url(Some(PUBLIC));
+    let control = relay_hub::ServerControl::new(relay_hub::time::iso_utc(env.store.now()));
+    let mut settings = env.settings.clone();
+    settings.port = PORT;
+    let mode = DesktopMode::new(SECRET, Arc::new(Backend::default()));
+    let router = Hub::new(settings, env.store.clone())
+        .desktop(mode)
+        .control(control.clone())
+        .router();
+
+    let mut local = Client::new(router.clone(), &format!("http://127.0.0.1:{PORT}"));
+    assert_eq!(
+        local.get(&format!("/desktop/bootstrap?token={SECRET}")).await.code(),
+        303
+    );
+    assert_eq!(local.get("/healthz").await.code(), 200);
+    assert_eq!(local.get("/web/api/stats").await.json()["running"], true);
+
+    control.set_running(false, None);
+    assert_eq!(local.get("/healthz").await.code(), 503);
+    assert_eq!(
+        local
+            .post_json("/mcp", json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}), &[])
+            .await
+            .code(),
+        503
+    );
+    // The local desktop UI stays reachable so the user can inspect status and start it again.
+    let stats = local.get("/web/api/stats").await;
+    assert_eq!(stats.code(), 200);
+    assert_eq!(stats.json()["running"], false);
+    assert_eq!(stats.json()["uptime_seconds"], 0);
+
+    // Remote requests through Tailscale Serve are also refused while stopped.
+    let mut remote = Client::new(router, PUBLIC);
+    assert_eq!(remote.get("/").await.code(), 503);
+
+    control.set_running(true, Some(relay_hub::time::iso_utc(env.store.now())));
+    assert_eq!(local.get("/healthz").await.code(), 200);
+    assert_eq!(local.get("/web/api/stats").await.json()["running"], true);
     Ok(())
 }

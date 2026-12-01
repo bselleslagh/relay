@@ -5,15 +5,20 @@
 
 import {
   h, icon, number, auto, measure, measureText, duration, clock, dayLabel, weekday, shortDate, dateLabel, addDays,
-  todayIn, instant, ago, sentence,
+  todayIn, instant, ago, sentence, formatBytes, formatUptime,
 } from "./ui.js";
 import { columnChart, rangeChart, tableView, showTooltip, hideTooltip } from "./charts.js";
 import { animateSports, drawHeart } from "./pixel.js";
 
 const view = document.getElementById("view");
+const scroller = document.getElementById("scroller");
 const tabs = document.getElementById("tabs");
+const topbar = document.getElementById("topbar");
 const refreshButton = document.getElementById("refresh");
-const state = { session: null, types: null, path: null, renderedAt: 0 };
+const windowControls = document.getElementById("window-controls");
+const minimizeButton = document.getElementById("window-minimize");
+const closeButton = document.getElementById("window-close");
+const state = { session: null, types: null, path: null, tab: null, depth: 0, renderedAt: 0 };
 
 class SignedOut extends Error {}
 
@@ -239,39 +244,69 @@ async function todayView() {
       ))
     : null;
 
+  const metricTiles = tiles([
+    tile({
+      title: "Steps\ntoday", symbol: "walk", value: number(daily(now, "step_count")),
+      caption: stepsWeek === null ? "steps" : `steps · avg ${number(stepsWeek)}`, href: "#/data/type/step_count",
+    }),
+    tile({
+      title: "Active\nenergy", symbol: "flame", value: number(daily(now, "active_energy_burned")), unit: "kcal",
+      caption: "today", href: "#/data/type/active_energy_burned",
+    }),
+    tile({
+      title: "Exercise\ntoday", symbol: "run", value: number(daily(now, "apple_exercise_time")), unit: "min",
+      caption: "exercise minutes", href: "#/data/type/apple_exercise_time",
+    }),
+    tile({
+      title: "Resting\nheart rate", symbol: "heart", value: resting ? number(resting.value) : "—", unit: resting ? "bpm" : "",
+      caption: resting ? (resting.date === now.date ? "today" : weekday(resting.date)) : "no recent data",
+      href: "#/data/type/resting_heart_rate",
+    }),
+    tile({
+      title: night && night.date !== now.date ? `Night to\n${weekday(night.date)}` : "Last\nnight", symbol: "moon",
+      value: night ? duration(night.asleep_min) : "—",
+      caption: night ? `asleep · ${clock(night.bedtime)}–${clock(night.wake_time)}` : "no recent data",
+      href: "#/sleep",
+    }),
+    tile({
+      title: "Last\nsync", symbol: "clock", value: synced ? instant(synced, timeZone()) : "—",
+      dot: synced ? (fresh ? "fresh" : "stale") : null,
+      caption: device ? device.name : "No iPhone paired", href: "#/hub",
+    }),
+  ]);
+
+  if (isDesktop()) {
+    const switcher = h("div");
+    const panel = h("div", { class: "stack" });
+    const showTab = (section, chosen) => {
+      switcher.replaceChildren(segmented("Today section", [
+        ["overview", "Overview"],
+        ["week", "This week"],
+      ], section, (next) => showTab(next, true)));
+      const body = section === "overview"
+        ? h("div", { class: "stack section-panel" },
+          !status.devices.length ? setupBanner() : null,
+          metricTiles,
+          h("div", { class: "toolbar" },
+            athlete(),
+            caption(`Daily totals come from your iPhone · “today” is ${timeZone()}.`)))
+        : h("div", { class: "split section-panel" },
+          week,
+          recent || athlete());
+      panel.replaceChildren(body);
+      mount(panel);
+      if (chosen) switcher.querySelector('[aria-pressed="true"]')?.focus();
+    };
+    showTab("overview", false);
+    return page(
+      h("div", { class: "hero-bar" }, hero(heading, subtitle), switcher),
+      panel,
+    );
+  }
+
   return page(
     hero(heading, subtitle),
-    isDesktop() && !status.devices.length ? setupBanner() : null,
-    tiles([
-      tile({
-        title: "Steps\ntoday", symbol: "walk", value: number(daily(now, "step_count")),
-        caption: stepsWeek === null ? "steps" : `steps · avg ${number(stepsWeek)}`, href: "#/data/type/step_count",
-      }),
-      tile({
-        title: "Active\nenergy", symbol: "flame", value: number(daily(now, "active_energy_burned")), unit: "kcal",
-        caption: "today", href: "#/data/type/active_energy_burned",
-      }),
-      tile({
-        title: "Exercise\ntoday", symbol: "run", value: number(daily(now, "apple_exercise_time")), unit: "min",
-        caption: "exercise minutes", href: "#/data/type/apple_exercise_time",
-      }),
-      tile({
-        title: "Resting\nheart rate", symbol: "heart", value: resting ? number(resting.value) : "—", unit: resting ? "bpm" : "",
-        caption: resting ? (resting.date === now.date ? "today" : weekday(resting.date)) : "no recent data",
-        href: "#/data/type/resting_heart_rate",
-      }),
-      tile({
-        title: night && night.date !== now.date ? `Night to\n${weekday(night.date)}` : "Last\nnight", symbol: "moon",
-        value: night ? duration(night.asleep_min) : "—",
-        caption: night ? `asleep · ${clock(night.bedtime)}–${clock(night.wake_time)}` : "no recent data",
-        href: "#/sleep",
-      }),
-      tile({
-        title: "Last\nsync", symbol: "clock", value: synced ? instant(synced, timeZone()) : "—",
-        dot: synced ? (fresh ? "fresh" : "stale") : null,
-        caption: device ? device.name : "No iPhone paired", href: "#/hub",
-      }),
-    ]),
+    metricTiles,
     h("div", { class: "split" }, week, recent || athlete()),
     recent ? athlete() : null,
     caption(`Daily totals are the statistics your iPhone calculates. Times are shown as recorded; “today” is ${timeZone()}.`),
@@ -294,7 +329,7 @@ async function dataView() {
     groups.set(type.group, entry);
   }
   const order = [...Object.keys(GROUPS), ...[...groups.keys()].filter((group) => !(group in GROUPS))];
-  const list = h("div", { class: "page" });
+  const list = h("div", { class: isDesktop() ? "page panel-scroll" : "page" });
   const showList = (query) => {
     const wanted = query.trim().toLowerCase();
     list.replaceChildren(...order.filter((group) => groups.has(group)).flatMap((group) => {
@@ -305,17 +340,40 @@ async function dataView() {
     if (!list.children.length) list.append(caption("No data type matches your search."));
   };
   showList("");
+  const categoryTiles = tiles(order.filter((group) => groups.has(group)).map((group) => {
+    const [title, symbol] = groupInfo(group);
+    const href = group === "sleep" ? "#/sleep" : group === "workouts" ? "#/workouts" : `#/data/group/${group}`;
+    return tile({ title, symbol, value: number(groups.get(group).records), caption: "records stored", href });
+  }), true);
+  const searchInput = h("input", {
+    class: "search", type: "search", placeholder: "Search data types", "aria-label": "Search data types",
+    onInput: (event) => showList(event.target.value),
+  });
+  if (isDesktop()) {
+    const switcher = h("div");
+    const panel = h("div", { class: "stack" });
+    const showSection = (section, chosen) => {
+      switcher.replaceChildren(segmented("Data section", [
+        ["categories", "Categories"],
+        ["types", "All types"],
+      ], section, (next) => showSection(next, true)));
+      panel.replaceChildren(section === "categories"
+        ? h("div", { class: "stack section-panel" },
+          categoryTiles,
+          caption("Only data you allow on your iPhone is shared, and only with your own Relay Hub."))
+        : h("div", { class: "stack section-panel" }, searchInput, list));
+      if (chosen) switcher.querySelector('[aria-pressed="true"]')?.focus();
+    };
+    showSection("categories", false);
+    return page(
+      h("div", { class: "hero-bar" }, hero("Health data", "A little more of the whole picture."), switcher),
+      panel,
+    );
+  }
   return page(
     hero("Health data", "A little more of the whole picture."),
-    tiles(order.filter((group) => groups.has(group)).map((group) => {
-      const [title, symbol] = groupInfo(group);
-      const href = group === "sleep" ? "#/sleep" : group === "workouts" ? "#/workouts" : `#/data/group/${group}`;
-      return tile({ title, symbol, value: number(groups.get(group).records), caption: "records stored", href });
-    }), true),
-    h("input", {
-      class: "search", type: "search", placeholder: "Search data types", "aria-label": "Search data types",
-      onInput: (event) => showList(event.target.value),
-    }),
+    categoryTiles,
+    searchInput,
     list,
     caption("Only data you allow on your iPhone is shared, and only with your own Relay Hub."),
   );
@@ -545,20 +603,21 @@ async function workoutsView(params) {
       tile({ title: "Active\nenergy", symbol: "flame", value: number(total("energy_kcal")), unit: "kcal", caption: "during workouts" }),
       tile({ title: "Distance", symbol: "walk", value: number(total("distance_km"), 1), unit: "km", caption: "where recorded" }),
     ], true),
-    rows(workouts.map((workout) => row({
-      symbol: activitySymbol(workout.activity),
-      title: sentence(workout.activity),
-      sub: [
-        `${dayLabel(workout.start)} · ${clock(workout.start)}–${clock(workout.end)}${workout.source ? ` · ${workout.source}` : ""}`,
-        [
-          workout.energy_kcal !== null ? `${number(workout.energy_kcal)} kcal` : null,
-          workout.distance_km ? `${number(workout.distance_km, 2)} km` : null,
-          workout.avg_heart_rate ? `avg ${number(workout.avg_heart_rate)} bpm` : null,
-        ].filter(Boolean).join(" · "),
-      ],
-      detail: duration(workout.duration_min),
-      value: true,
-    }))),
+    h("div", { class: isDesktop() ? "panel-scroll compact" : "" },
+      rows(workouts.map((workout) => row({
+        symbol: activitySymbol(workout.activity),
+        title: sentence(workout.activity),
+        sub: [
+          `${dayLabel(workout.start)} · ${clock(workout.start)}–${clock(workout.end)}${workout.source ? ` · ${workout.source}` : ""}`,
+          [
+            workout.energy_kcal !== null ? `${number(workout.energy_kcal)} kcal` : null,
+            workout.distance_km ? `${number(workout.distance_km, 2)} km` : null,
+            workout.avg_heart_rate ? `avg ${number(workout.avg_heart_rate)} bpm` : null,
+          ].filter(Boolean).join(" · "),
+        ],
+        detail: duration(workout.duration_min),
+        value: true,
+      })))),
   );
 }
 
@@ -607,68 +666,107 @@ async function mealsView(params) {
   }));
   const more = MORE.filter(([key]) => nutrients[key] !== undefined);
 
+  const stepper = h("div", { class: "stepper" },
+    h("button", { class: "round-button", type: "button", "aria-label": "Previous day", onClick: () => goTo(addDays(day, -1)) }, icon("back")),
+    h("strong", { text: day === current ? "Today" : dayLabel(day) }),
+    h("button", {
+      class: "round-button", type: "button", "aria-label": "Next day", disabled: day >= current,
+      onClick: () => goTo(addDays(day, 1)),
+    }, icon("chevron")));
+  const logButton = h("button", {
+    class: "glass-button compact", type: "button",
+    onClick: () => mealDialog(day === current ? null : day, () => render()),
+  }, icon("plus"), "Log a meal");
+  const macroTiles = tiles([
+    tile({ title: "Energy", symbol: "flame", value: number(energy), unit: "kcal", caption: day === current ? "so far today" : dayLabel(day) }),
+    ...MACROS.map(([key, label, kcal]) => tile({
+      title: label, symbol: "fork", value: number(nutrients[key] ?? null, 1), unit: "g",
+      caption: energy && nutrients[key] !== undefined ? `${number((nutrients[key] * kcal / energy) * 100)}% of energy` : "",
+    })),
+  ], true);
+  const summarySplit = h("div", { class: "split" },
+    chartCard("Energy this week", "Kilocalories per day", (chart) => columnChart(chart, {
+      points: energyPoints, format: (value) => number(value), describe: (value) => `${number(value)} kcal`,
+      name: "Energy per day, last 7 days",
+    }), [tableView("Show as table", ["Day", "Energy"], energyPoints.map((point) =>
+      [point.title, point.value === null ? "—" : `${number(point.value)} kcal`]))]),
+    more.length
+      ? h("div", { class: "stack" }, sectionCaption("More nutrients"),
+        rows(more.map(([key, label, unit]) => row({ title: label, detail: `${number(nutrients[key], 1)} ${unit}`, value: true }))))
+      : athlete());
+  const foodLogContent = log.entries.length
+    ? rows(log.entries.map((entry) => row({
+      symbol: "fork",
+      title: entry.name || sentence(entry.meal_type) || "Food",
+      sub: [
+        [clock(entry.time), sentence(entry.meal_type), entry.source].filter(Boolean).join(" · "),
+        MACROS.filter(([key]) => entry.nutrients[key] !== undefined)
+          .map(([key, label]) => `${label} ${number(entry.nutrients[key], 1)} g`).join(" · "),
+      ],
+      detail: entry.nutrients.energy_kcal !== undefined ? `${number(entry.nutrients.energy_kcal)} kcal` : null,
+      value: true,
+    })))
+    : emptyState(day === current ? "Nothing logged today yet." : "Nothing was logged on this day.");
+  const queueContent = recent.entries.length
+    ? rows(recent.entries.map((entry) => row({
+      title: entry.name || sentence(entry.meal_type) || "Meal",
+      sub: [
+        `${dayLabel(entry.consumed_at)} · ${clock(entry.consumed_at)} · ${number(entry.nutrients.energy_kcal)} kcal`,
+        entry.error || null,
+      ],
+      trailing: h("span", { class: "row-trailing" }, statusLabel(entry.status),
+        ["pending", "written", "failed"].includes(entry.status)
+          ? h("button", { class: "row-action", type: "button", onClick: () => cancelMeal(entry) }, "Cancel")
+          : null),
+    })))
+    : emptyState("Meals you or your assistant log here appear in this list until Relay saves them on your iPhone.");
+
+  if (isDesktop()) {
+    const pendingCount = recent.entries.filter((entry) => ["pending", "delete_requested"].includes(entry.status)).length;
+    const switcher = h("div");
+    const panel = h("div", { class: "stack" });
+    const showSection = (section, chosen) => {
+      switcher.replaceChildren(segmented("Meals section", [
+        ["summary", "Summary"],
+        ["log", log.entries.length ? `Food log (${log.entries.length})` : "Food log"],
+        ["queue", pendingCount ? `Queue (${pendingCount})` : "Queue"],
+      ], section, (next) => showSection(next, true)));
+      const content = section === "summary"
+        ? h("div", { class: "stack section-panel" },
+          waiting.length
+            ? notice("info", `${waiting.length} ${waiting.length === 1 ? "meal is" : "meals are"} on the way to your iPhone and not in these totals yet.`)
+            : null,
+          summarySplit)
+        : section === "log"
+          ? h("div", { class: "stack section-panel panel-scroll compact" }, foodLogContent)
+          : h("div", { class: "stack section-panel panel-scroll compact" },
+            queueContent,
+            caption("Relay saves queued meals on your iPhone on its next sync, usually within minutes while the app is open."));
+      panel.replaceChildren(content);
+      mount(panel);
+      if (chosen) switcher.querySelector('[aria-pressed="true"]')?.focus();
+    };
+    showSection("summary", false);
+    return page(
+      h("div", { class: "hero-bar" }, hero("Meals", "What you eat, kept with the rest of your health data."), logButton),
+      h("div", { class: "toolbar" }, stepper, switcher),
+      macroTiles,
+      panel,
+    );
+  }
+
   return page(
     hero("Meals", "What you eat, kept with the rest of your health data."),
-    h("div", { class: "toolbar" },
-      h("div", { class: "stepper" },
-        h("button", { class: "round-button", type: "button", "aria-label": "Previous day", onClick: () => goTo(addDays(day, -1)) }, icon("back")),
-        h("strong", { text: day === current ? "Today" : dayLabel(day) }),
-        h("button", {
-          class: "round-button", type: "button", "aria-label": "Next day", disabled: day >= current,
-          onClick: () => goTo(addDays(day, 1)),
-        }, icon("chevron"))),
-      h("button", {
-        class: "glass-button compact", type: "button",
-        onClick: () => mealDialog(day === current ? null : day, () => render()),
-      }, icon("plus"), "Log a meal")),
-    tiles([
-      tile({ title: "Energy", symbol: "flame", value: number(energy), unit: "kcal", caption: day === current ? "so far today" : dayLabel(day) }),
-      ...MACROS.map(([key, label, kcal]) => tile({
-        title: label, symbol: "fork", value: number(nutrients[key] ?? null, 1), unit: "g",
-        caption: energy && nutrients[key] !== undefined ? `${number((nutrients[key] * kcal / energy) * 100)}% of energy` : "",
-      })),
-    ], true),
+    h("div", { class: "toolbar" }, stepper, logButton),
+    macroTiles,
     waiting.length
       ? notice("info", `${waiting.length} ${waiting.length === 1 ? "meal is" : "meals are"} on the way to your iPhone and not in these totals yet. Relay adds ${waiting.length === 1 ? "it" : "them"} on its next sync.`)
       : null,
-    h("div", { class: "split" },
-      chartCard("Energy this week", "Kilocalories per day", (chart) => columnChart(chart, {
-        points: energyPoints, format: (value) => number(value), describe: (value) => `${number(value)} kcal`,
-        name: "Energy per day, last 7 days",
-      }), [tableView("Show as table", ["Day", "Energy"], energyPoints.map((point) =>
-        [point.title, point.value === null ? "—" : `${number(point.value)} kcal`]))]),
-      more.length
-        ? h("div", { class: "page" }, sectionCaption("More nutrients"),
-          rows(more.map(([key, label, unit]) => row({ title: label, detail: `${number(nutrients[key], 1)} ${unit}`, value: true }))))
-        : athlete()),
+    summarySplit,
     sectionCaption("Food log"),
-    log.entries.length
-      ? rows(log.entries.map((entry) => row({
-        symbol: "fork",
-        title: entry.name || sentence(entry.meal_type) || "Food",
-        sub: [
-          [clock(entry.time), sentence(entry.meal_type), entry.source].filter(Boolean).join(" · "),
-          MACROS.filter(([key]) => entry.nutrients[key] !== undefined)
-            .map(([key, label]) => `${label} ${number(entry.nutrients[key], 1)} g`).join(" · "),
-        ],
-        detail: entry.nutrients.energy_kcal !== undefined ? `${number(entry.nutrients.energy_kcal)} kcal` : null,
-        value: true,
-      })))
-      : emptyState(day === current ? "Nothing logged today yet." : "Nothing was logged on this day."),
+    foodLogContent,
     sectionCaption("Logged through Relay Hub"),
-    recent.entries.length
-      ? rows(recent.entries.map((entry) => row({
-        title: entry.name || sentence(entry.meal_type) || "Meal",
-        sub: [
-          `${dayLabel(entry.consumed_at)} · ${clock(entry.consumed_at)} · ${number(entry.nutrients.energy_kcal)} kcal`,
-          entry.error || null,
-        ],
-        trailing: h("span", { class: "row-trailing" }, statusLabel(entry.status),
-          ["pending", "written", "failed"].includes(entry.status)
-            ? h("button", { class: "row-action", type: "button", onClick: () => cancelMeal(entry) }, "Cancel")
-            : null),
-      })))
-      : emptyState("Meals you or your assistant log here appear in this list until Relay saves them on your iPhone."),
+    queueContent,
     caption("Relay saves queued meals on your iPhone as food entries on its next sync, usually within minutes while the app is open."),
   );
 }
@@ -798,6 +896,270 @@ function mealDialog(day, onLogged) {
   name.focus();
 }
 
+// Server statistics
+
+async function serverView() {
+  const desktop = isDesktop();
+  const stats = await request("/web/api/stats");
+  const { storage, records, connections } = stats;
+  const running = stats.running !== false;
+  let runInBackground = stats.run_in_background !== false;
+  let launchAtLogin = Boolean(stats.launch_at_login);
+  if (desktop) {
+    closeButton.title = runInBackground ? "Hide to menu bar" : "Quit Relay Hub";
+  }
+  const loadedAt = Date.now();
+  const baseUptime = stats.uptime_seconds || 0;
+
+  const uptimeTile = tile({
+    title: "Time\nrunning",
+    symbol: "clock",
+    value: running ? formatUptime(baseUptime) : "Stopped",
+    dot: running ? "ok" : "stale",
+    caption: running ? `Started ${instant(stats.started_at, timeZone())}` : "Paused — iPhone & AI apps paused",
+  });
+  const uptimeStrong = uptimeTile.querySelector("strong");
+  if (running) {
+    let timer = null;
+    const tick = () => {
+      if (!uptimeStrong.isConnected) return clearInterval(timer);
+      const elapsed = baseUptime + Math.floor((Date.now() - loadedAt) / 1000);
+      uptimeStrong.textContent = formatUptime(elapsed);
+      return undefined;
+    };
+    timer = setInterval(tick, 1000);
+  }
+
+  const hubAddress = stats.public_url || stats.local_url;
+  const backupAction = desktop
+    ? (() => {
+      const button = h("button", { class: "row-action", type: "button" }, "Back up");
+      button.addEventListener("click", () => desktopAction(button, async () => {
+        const result = await desktopApi("/backup", {});
+        toast(`Backed up to ${result.path}`);
+        render();
+      }));
+      return button;
+    })()
+    : null;
+
+  const serverControls = desktop
+    ? (() => {
+      const toggleButton = h(
+        "button",
+        { class: running ? "glass-button compact danger" : "glass-button compact primary", type: "button" },
+        icon(running ? "stop" : "play"),
+        running ? "Stop server" : "Start server",
+      );
+      toggleButton.addEventListener("click", () => desktopAction(toggleButton, async () => {
+        await desktopApi(running ? "/stop" : "/start", {});
+        toast(running ? "Server stopped. iPhone sync and AI apps are paused." : "Server started.");
+        await render();
+      }));
+      const restartBtn = actionButton("Restart", "refresh", async () => {
+        await desktopApi("/restart", {});
+        await afterRestart("Relay Hub is restarting…");
+      });
+      const quitBtn = actionButton("Quit", "power", async () => {
+        await desktopApi("/quit", {});
+        toast("Quitting Relay Hub…");
+      });
+      return h("div", { class: "server-controls" }, toggleButton, restartBtn, quitBtn);
+    })()
+    : null;
+
+  const backgroundRow = desktop
+    ? (() => {
+      const subText = (on) => (on
+        ? "Closing the window hides to the menu bar"
+        : "Closing the window stops Relay Hub and quits");
+      const subElement = h("span", { class: "row-sub", text: subText(runInBackground) });
+      const toggle = h("button", {
+        class: "switch",
+        type: "button",
+        role: "switch",
+        "aria-checked": String(runInBackground),
+        "aria-label": "Keep running in background",
+      });
+      toggle.addEventListener("click", () => desktopAction(toggle, async () => {
+        const next = !runInBackground;
+        await desktopApi("/background", { enabled: next });
+        runInBackground = next;
+        toggle.setAttribute("aria-checked", String(next));
+        subElement.textContent = subText(next);
+        closeButton.title = next ? "Hide to menu bar" : "Quit Relay Hub";
+        toast(next ? "Relay Hub will keep running in the menu bar when closed." : "Closing the window will now quit Relay Hub.");
+      }));
+      return h("div", { class: "row" },
+        h("span", { class: "row-icon" }, icon("shield")),
+        h("span", { class: "row-main" },
+          h("span", { class: "row-title", text: "Keep running in background" }),
+          subElement),
+        toggle);
+    })()
+    : null;
+
+  const launchAtLoginRow = desktop
+    ? (() => {
+      const subText = (on) => (on
+        ? "Starts automatically when you log in"
+        : "Open Relay Hub manually when needed");
+      const subElement = h("span", { class: "row-sub", text: subText(launchAtLogin) });
+      const toggle = h("button", {
+        class: "switch",
+        type: "button",
+        role: "switch",
+        "aria-checked": String(launchAtLogin),
+        "aria-label": "Launch at login",
+      });
+      toggle.addEventListener("click", () => desktopAction(toggle, async () => {
+        const next = !launchAtLogin;
+        await desktopApi("/autostart", { enabled: next });
+        launchAtLogin = next;
+        toggle.setAttribute("aria-checked", String(next));
+        subElement.textContent = subText(next);
+        toast(next ? "Relay Hub will launch automatically at login." : "Launch at login turned off.");
+      }));
+      return h("div", { class: "row" },
+        h("span", { class: "row-icon" }, icon("up")),
+        h("span", { class: "row-main" },
+          h("span", { class: "row-title", text: "Launch at login" }),
+          subElement),
+        toggle);
+    })()
+    : null;
+
+  const updateAction = desktop
+    ? (() => {
+      const button = h("button", { class: "row-action", type: "button" }, "Check updates");
+      let availableVersion = null;
+      button.addEventListener("click", () => desktopAction(button, async () => {
+        if (availableVersion) {
+          button.textContent = "Installing…";
+          await desktopApi("/updates/install", {});
+          toast(`Updating to v${availableVersion} — Relay Hub is restarting…`);
+          return;
+        }
+        button.textContent = "Checking…";
+        try {
+          const result = await desktopApi("/updates/check", {});
+          if (result.available && result.version) {
+            availableVersion = result.version;
+            button.textContent = `Install v${result.version}`;
+            toast(`Relay Hub v${result.version} is available. Click Install to update.`);
+          } else {
+            button.textContent = "Up to date";
+            toast(`Relay Hub v${result.current_version || stats.version} is up to date.`);
+            setTimeout(() => { if (!availableVersion && button.isConnected) button.textContent = "Check updates"; }, 4000);
+          }
+        } catch (error) {
+          button.textContent = "Check updates";
+          throw error;
+        }
+      }));
+      return button;
+    })()
+    : null;
+
+  const noun = (count, single, plural) => `${number(count)} ${count === 1 ? single : plural}`;
+  const recordsSummary = [
+    noun(records.samples, "sample", "samples"),
+    noun(records.workouts, "workout", "workouts"),
+    noun(records.food_entries, "meal", "meals"),
+    noun(records.daily_stats, "daily summary", "daily summaries"),
+  ].join(" · ");
+  const connectedSummary = [
+    noun(connections.devices, "iPhone", "iPhones"),
+    noun(connections.agents, "AI app", "AI apps"),
+    connections.web_sessions ? noun(connections.web_sessions, "browser", "browsers") : null,
+    records.last_upload_at ? `Last sync ${ago(records.last_upload_at)}` : "Not synced yet",
+  ].filter(Boolean).join(" · ");
+
+  return page(
+    h("div", { class: "hero-bar" },
+      hero("Server", running
+        ? "Live status, storage, and activity for this hub."
+        : "Server is stopped. Start it again to resume iPhone sync and AI apps."),
+      serverControls),
+    tiles([
+      uptimeTile,
+      tile({
+        title: "Storage\nused",
+        symbol: "drive",
+        value: formatBytes(storage.total_bytes),
+        caption: `Database · ${formatBytes(storage.database_bytes)}`,
+      }),
+      tile({
+        title: "Health\nrecords",
+        symbol: "heart",
+        value: number(records.total),
+        caption: `${noun(records.data_types, "data type", "data types")} · ${noun(records.uploads, "upload", "uploads")}`,
+      }),
+      tile({
+        title: "Requests\nhandled",
+        symbol: "wave",
+        value: number(stats.requests),
+        caption: connections.pending_writes
+          ? `${noun(connections.pending_writes, "write", "writes")} queued`
+          : "Since startup · queue clear",
+      }),
+    ], true),
+    h("div", { class: "split equal" },
+      h("div", { class: "stack" },
+        sectionCaption("Storage & data"),
+        rows(
+          row({
+            symbol: "drive",
+            title: "Database",
+            sub: storage.wal_bytes > 0 ? `Main ${formatBytes(storage.database_main_bytes)} · WAL ${formatBytes(storage.wal_bytes)}` : "SQLite database",
+            detail: formatBytes(storage.database_bytes),
+            value: true,
+          }),
+          row({
+            symbol: "list",
+            title: "Activity log",
+            sub: storage.log_bytes > 0 ? "relay-hub.log" : "No log file yet",
+            detail: formatBytes(storage.log_bytes),
+            value: true,
+          }),
+          row({
+            symbol: "shield",
+            title: "Backups",
+            sub: storage.backups_count ? `${noun(storage.backups_count, "backup", "backups")} · ${formatBytes(storage.backups_bytes)}` : "No backups yet",
+            trailing: backupAction,
+            detail: backupAction ? null : formatBytes(storage.backups_bytes),
+          }),
+          row({
+            symbol: "heart",
+            title: "Stored records",
+            sub: recordsSummary,
+            detail: number(records.total),
+            value: true,
+          }),
+        )),
+      h("div", { class: "stack" },
+        sectionCaption(desktop ? "Server & startup" : "Network & connections"),
+        rows(
+          row({
+            symbol: "server",
+            title: "Hub status",
+            sub: `${running ? "Online" : "Stopped"} · v${stats.version} · ${connectedSummary}`,
+            trailing: h("span", { class: "row-trailing" },
+              updateAction,
+              h("span", { class: running ? "dot" : "dot stale" })),
+          }),
+          backgroundRow,
+          launchAtLoginRow,
+          row({
+            symbol: "globe",
+            title: "Hub address",
+            sub: hubAddress,
+            trailing: copyButton(hubAddress, "the hub address"),
+          }),
+        ))),
+  );
+}
+
 // Hub
 
 async function hubView() {
@@ -810,51 +1172,53 @@ async function hubView() {
     return meal === "authorized" ? "Meals: allowed" : meal ? `Meals: ${sentence(meal).toLowerCase()}` : "Meals: not reported yet";
   };
   return page(
-    hero("Hub", "Your server, your rules."),
-    sectionCaption("Relay Hub"),
-    rows(
-      desktop ? row({ symbol: "gear", title: "Setup", sub: "Tailscale, iPhone pairing, AI apps and settings", href: "#/hub/setup" }) : null,
-      row({ symbol: "drive", title: "Status", detail: "Online", trailing: h("span", { class: "dot" }) }),
-      row({ symbol: "globe", title: "Time zone", detail: status.time_zone }),
-      row({ symbol: "clock", title: "Last full sync", detail: status.synced_at ? `${instant(status.synced_at, timeZone())} · ${ago(status.synced_at)}` : "Not yet" }),
-    ),
-    sectionCaption("Paired iPhone"),
-    status.devices.length
-      ? rows(status.devices.map((device) => row({
-        symbol: "phone",
-        title: device.name,
-        sub: [
-          `Uploaded ${device.synced_at ? instant(device.synced_at, timeZone()) : "not yet"} · checked in ${device.last_pull_at ? instant(device.last_pull_at, timeZone()) : "not yet"}`,
-          access(device),
-        ],
-        detail: device.app_version ? `Relay ${device.app_version}` : null,
-      })))
-      : rows(desktop
-        ? row({ symbol: "phone", title: "No iPhone paired", sub: "Pair your iPhone in a few steps.", href: "#/hub/setup" })
-        : row({ symbol: "phone", title: "No iPhone paired", sub: "On the server, run relay-hub pair-device and enter the code in Relay." })),
-    sectionCaption("AI apps"),
-    rows(row({
-      symbol: "link",
-      title: "Connect an AI app",
-      sub: connected ? `${connected} connected` : "Claude Code, Codex, Cursor, VS Code and any MCP app",
-      href: "#/hub/agents",
-    })),
-    sectionCaption("Meal queue"),
-    queue.length
-      ? rows(queue.map(([status, count]) => row({ title: (STATUS[status] || [sentence(status)])[0], detail: number(count), value: true, trailing: null })))
-      : rows(row({ symbol: "fork", title: "No meals logged through the hub yet" })),
-    sectionCaption(desktop ? "This computer" : "This browser"),
-    desktop
-      ? rows(row({ symbol: "browser", title: "Relay Hub app", sub: "Opens signed in on this computer. Other browsers sign in with a one-time code from Setup." }))
-      : rows(
-        row({ symbol: "browser", title: `Signed in as ${state.session.name}`, sub: "Stays signed in while you use it at least once a month." }),
-        row({ symbol: "logout", title: "Sign out", onClick: signOut }),
-      ),
-    caption(desktop
-      ? "Pair more iPhones, sign in other browsers and change settings under Setup."
-      : "Pair an iPhone with relay-hub pair-device and sign in another browser with relay-hub web-login. List and revoke them with relay-hub devices and relay-hub web-sessions."),
-    h("div", { class: "footer-mark" }, pixel("heart"), h("p", { text: "Your data. Your server." })),
-    caption(`Relay Hub ${state.session.version}`),
+    hero("Hub", desktop ? `Your server, your rules. · Relay Hub ${state.session.version}` : "Your server, your rules."),
+    h("div", { class: "split equal" },
+      h("div", { class: "stack" },
+        sectionCaption("Relay Hub"),
+        rows(
+          desktop ? row({ symbol: "gear", title: "Setup", sub: "Tailscale, iPhone pairing, AI apps and settings", href: "#/hub/setup" }) : null,
+          row({ symbol: "server", title: "Server statistics", sub: "Time running, storage size and activity", href: "#/server" }),
+          row({ symbol: "drive", title: "Status", detail: "Online", trailing: h("span", { class: "dot" }) }),
+          row({ symbol: "globe", title: "Time zone", detail: status.time_zone }),
+          row({ symbol: "clock", title: "Last full sync", detail: status.synced_at ? `${instant(status.synced_at, timeZone())} · ${ago(status.synced_at)}` : "Not yet" }),
+        ),
+        sectionCaption("Paired iPhone"),
+        status.devices.length
+          ? rows(status.devices.map((device) => row({
+            symbol: "phone",
+            title: device.name,
+            sub: [
+              `Uploaded ${device.synced_at ? instant(device.synced_at, timeZone()) : "not yet"} · checked in ${device.last_pull_at ? instant(device.last_pull_at, timeZone()) : "not yet"}`,
+              access(device),
+            ],
+            detail: device.app_version ? `Relay ${device.app_version}` : null,
+          })))
+          : rows(desktop
+            ? row({ symbol: "phone", title: "No iPhone paired", sub: "Pair your iPhone in a few steps.", href: "#/hub/setup" })
+            : row({ symbol: "phone", title: "No iPhone paired", sub: "On the server, run relay-hub pair-device and enter the code in Relay." }))),
+      h("div", { class: "stack" },
+        sectionCaption("AI apps"),
+        rows(row({
+          symbol: "link",
+          title: "Connect an AI app",
+          sub: connected ? `${connected} connected` : "Claude Code, Codex, Cursor, VS Code and any MCP app",
+          href: "#/hub/agents",
+        })),
+        sectionCaption("Meal queue"),
+        queue.length
+          ? rows(queue.map(([status, count]) => row({ title: (STATUS[status] || [sentence(status)])[0], detail: number(count), value: true, trailing: null })))
+          : rows(row({ symbol: "fork", title: "No meals logged through the hub yet" })),
+        sectionCaption(desktop ? "This computer" : "This browser"),
+        desktop
+          ? rows(row({ symbol: "browser", title: "Relay Hub app", sub: "Opens signed in on this computer. Other browsers sign in with a one-time code from Setup." }))
+          : rows(
+            row({ symbol: "browser", title: `Signed in as ${state.session.name}`, sub: "Stays signed in while you use it at least once a month." }),
+            row({ symbol: "logout", title: "Sign out", onClick: signOut }),
+          ))),
+    desktop ? null : caption("Pair an iPhone with relay-hub pair-device and sign in another browser with relay-hub web-login. List and revoke them with relay-hub devices and relay-hub web-sessions."),
+    desktop ? null : h("div", { class: "footer-mark" }, pixel("heart"), h("p", { text: "Your data. Your server." })),
+    desktop ? null : caption(`Relay Hub ${state.session.version}`),
   );
 }
 
@@ -1110,48 +1474,81 @@ async function agentsView(params) {
     }
   };
 
+  const codingAgents = h("div", { class: "split agents" },
+    agentCard({
+      name: "Claude Code",
+      link: `claude-cli://open?q=${encodeURIComponent(claudePrompt)}`,
+      linkCaption: "Opens Claude Code in a new terminal with the install prompt typed in. Read it, then press Enter.",
+      install: claude,
+      signIn: [
+        h("p", {}, "In Claude Code, run ", h("code", { text: "/mcp" }), ", choose ", h("code", { text: "relay-hub" }),
+          " and pick Authenticate. Your browser opens this hub to approve it."),
+      ],
+    }),
+    agentCard({
+      name: "Codex",
+      link: `codex://new?prompt=${encodeURIComponent(codexPrompt)}`,
+      linkCaption: "Opens the Codex app with the install prompt typed in. Read it, then send it.",
+      install: codex,
+      signIn: [
+        command(["codex mcp login relay-hub"], "the Codex sign-in command"),
+        h("p", { text: "Your browser opens this hub to approve it. The Codex app asks you to connect when you install from its Plugins page." }),
+      ],
+    }));
+  const mcpUrlRow = rows(row({
+    symbol: "globe",
+    title: "MCP server URL",
+    sub: `${info.mcp_url} · streamable HTTP with OAuth 2.1`,
+    trailing: copyButton(info.mcp_url, "the MCP server URL"),
+  }));
+  const clientCard = mcpClientCard(info, params?.get("client"));
+  const tokenCard = bearerTokenCard(info.mcp_url, tokenEnv);
+  const connectedList = info.agents.length
+    ? rows(info.agents.map((agent) => row({
+      symbol: "terminal",
+      title: agent.name,
+      sub: `Connected ${instant(agent.created_at, timeZone())} · last used ${ago(agent.last_used_at)}`,
+      trailing: h("button", { class: "row-action", type: "button", onClick: () => disconnect(agent) }, "Disconnect"),
+    })))
+    : rows(row({ symbol: "terminal", title: "No app connected yet", sub: "Apps appear here once you approve their sign-in." }));
+
+  if (isDesktop()) {
+    const switcher = h("div");
+    const panel = h("div", { class: "stack" });
+    const showSection = (section, chosen) => {
+      switcher.replaceChildren(segmented("AI apps section", [
+        ["coding", "Claude & Codex"],
+        ["other", "Other MCP apps"],
+        ["connected", info.agents.length ? `Connected (${info.agents.length})` : "Connected & Token"],
+      ], section, (next) => showSection(next, true)));
+      const content = section === "coding"
+        ? h("div", { class: "stack section-panel" }, codingAgents)
+        : section === "other"
+          ? h("div", { class: "stack section-panel" }, mcpUrlRow, clientCard)
+          : h("div", { class: "stack section-panel" },
+            sectionCaption("Connected apps"),
+            connectedList,
+            tokenCard);
+      panel.replaceChildren(content);
+      if (chosen) switcher.querySelector('[aria-pressed="true"]')?.focus();
+    };
+    showSection(params?.get("client") ? "other" : "coding", false);
+    return page(
+      h("div", { class: "hero-bar" }, hero("Connect an AI app", "Ask your assistant about your health data and log meals over MCP.", back), switcher),
+      panel,
+    );
+  }
+
   return page(
     hero("Connect an AI app", intro, back),
     sectionCaption("Claude Code & Codex"),
-    h("div", { class: "split agents" },
-      agentCard({
-        name: "Claude Code",
-        link: `claude-cli://open?q=${encodeURIComponent(claudePrompt)}`,
-        linkCaption: "Opens Claude Code in a new terminal with the install prompt typed in. Read it, then press Enter.",
-        install: claude,
-        signIn: [
-          h("p", {}, "In Claude Code, run ", h("code", { text: "/mcp" }), ", choose ", h("code", { text: "relay-hub" }),
-            " and pick Authenticate. Your browser opens this hub to approve it."),
-        ],
-      }),
-      agentCard({
-        name: "Codex",
-        link: `codex://new?prompt=${encodeURIComponent(codexPrompt)}`,
-        linkCaption: "Opens the Codex app with the install prompt typed in. Read it, then send it.",
-        install: codex,
-        signIn: [
-          command(["codex mcp login relay-hub"], "the Codex sign-in command"),
-          h("p", { text: "Your browser opens this hub to approve it. The Codex app asks you to connect when you install from its Plugins page." }),
-        ],
-      })),
+    codingAgents,
     sectionCaption("Other MCP apps"),
-    rows(row({
-      symbol: "globe",
-      title: "MCP server URL",
-      sub: `${info.mcp_url} · streamable HTTP with OAuth 2.1`,
-      trailing: copyButton(info.mcp_url, "the MCP server URL"),
-    })),
-    mcpClientCard(info, params?.get("client")),
-    bearerTokenCard(info.mcp_url, tokenEnv),
+    mcpUrlRow,
+    clientCard,
+    tokenCard,
     sectionCaption("Connected apps"),
-    info.agents.length
-      ? rows(info.agents.map((agent) => row({
-        symbol: "terminal",
-        title: agent.name,
-        sub: `Connected ${instant(agent.created_at, timeZone())} · last used ${ago(agent.last_used_at)}`,
-        trailing: h("button", { class: "row-action", type: "button", onClick: () => disconnect(agent) }, "Disconnect"),
-      })))
-      : rows(row({ symbol: "terminal", title: "No app connected yet", sub: "Apps appear here once you approve their sign-in." })),
+    connectedList,
     caption("Only devices on your tailnet can reach this hub, and OAuth sign-ins may only return to localhost on your own computer."),
   );
 }
@@ -1461,12 +1858,39 @@ async function setupView() {
       notice("info", "Guided setup is part of the Relay Hub desktop app. On a server, use the relay-hub commands listed under Hub."));
   }
   const [overview, tailscale] = await Promise.all([desktopApi(""), desktopApi("/tailscale")]);
+  const serveOn = Boolean(tailscale.serve?.active);
+  const paired = overview.devices.length > 0;
+  const initial = !serveOn ? "tailscale" : !paired ? "pair" : "ai";
+  const switcher = h("div");
+  const panel = h("div", { class: "stack" });
+  const showStep = (stepName, chosen) => {
+    const control = segmented("Setup step", [
+      ["tailscale", "1. Tailscale"],
+      ["pair", "2. Pair iPhone"],
+      ["ai", "3. AI apps"],
+      ["settings", "Settings"],
+    ], stepName, (next) => showStep(next, true));
+    const buttons = control.querySelectorAll("button");
+    if (serveOn) buttons[0]?.classList.add("done");
+    if (paired) buttons[1]?.classList.add("done");
+    switcher.replaceChildren(control);
+    const content = stepName === "tailscale"
+      ? tailscaleStep(tailscale)
+      : stepName === "pair"
+        ? pairStep(overview, tailscale)
+        : stepName === "ai"
+          ? aiStep(overview)
+          : h("section", { class: "card smoked setup-card", "aria-label": "Settings" }, ...settingsSection(overview));
+    content.classList.add("section-panel");
+    panel.replaceChildren(content);
+    if (chosen) switcher.querySelector('[aria-pressed="true"]')?.focus();
+  };
+  showStep(initial, false);
   return page(
-    hero("Set up Relay Hub", "Your iPhone sends your health data here, to this computer. Three steps and you're done.", back),
-    tailscaleStep(tailscale),
-    pairStep(overview, tailscale),
-    aiStep(overview),
-    ...settingsSection(overview),
+    h("div", { class: "hero-bar" },
+      hero("Set up Relay Hub", "Your iPhone sends your health data here, to this computer.", back),
+      switcher),
+    panel,
   );
 }
 
@@ -1539,6 +1963,7 @@ const TABS = [
   ["today", "#/", "Today", "heart"],
   ["data", "#/data", "Data", "drive"],
   ["meals", "#/meals", "Meals", "fork"],
+  ["server", "#/server", "Server", "server"],
   ["hub", "#/hub", "Hub", "gear"],
 ];
 const ROUTES = [
@@ -1549,6 +1974,7 @@ const ROUTES = [
   [/^\/sleep$/, sleepView, "data"],
   [/^\/workouts$/, workoutsView, "data"],
   [/^\/meals$/, mealsView, "meals"],
+  [/^\/server$/, serverView, "server"],
   [/^\/hub$/, hubView, "hub"],
   [/^\/hub\/agents$/, agentsView, "hub"],
   [/^\/hub\/setup$/, setupView, "hub"],
@@ -1574,6 +2000,35 @@ function mount(root) {
   });
 }
 
+function routeDepth(path) {
+  if (path === "/" || path === "/data" || path === "/meals" || path === "/server" || path === "/hub") return 0;
+  if (path.startsWith("/data/type/")) return 2;
+  return 1;
+}
+
+function positionTabLens(instant = false) {
+  const lens = tabs.querySelector(".tabbar-lens");
+  const active = tabs.querySelector('a[aria-current="page"]');
+  if (!lens) return;
+  if (!active || tabs.hidden) {
+    lens.classList.remove("visible");
+    return;
+  }
+  const apply = () => {
+    lens.style.setProperty("--lens-x", `${active.offsetLeft}px`);
+    lens.style.setProperty("--lens-w", `${active.offsetWidth}px`);
+    lens.classList.add("visible");
+  };
+  if (instant) {
+    lens.classList.add("instant");
+    apply();
+    lens.getBoundingClientRect();
+    lens.classList.remove("instant");
+  } else {
+    apply();
+  }
+}
+
 let renderToken = 0;
 async function render() {
   if (!state.session) return;
@@ -1582,23 +2037,39 @@ async function render() {
   const match = ROUTES.find(([pattern]) => pattern.test(path));
   if (!match) return navigate("#/", true);
   const [pattern, build, tab] = match;
-  const moved = state.path !== path;
+  const prevPath = state.path;
+  const prevTab = state.tab;
+  const prevDepth = state.depth;
+  const depth = routeDepth(path);
+  const moved = prevPath !== path;
   state.path = path;
+  state.tab = tab;
+  state.depth = depth;
   tabs.hidden = !tab;
   for (const link of tabs.querySelectorAll("a")) {
     if (link.dataset.tab === tab) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
+  positionTabLens(prevPath === null);
   view.classList.add("loading");
   hideTooltip();
   try {
     const content = await build(...path.match(pattern).slice(1).map(decodeURIComponent), new URLSearchParams(query));
     if (token !== renderToken) return;
+    if (moved && prevPath !== null && content.classList?.contains("page")) {
+      const transition = prevTab === tab && depth > prevDepth
+        ? "view-push"
+        : prevTab === tab && depth < prevDepth
+          ? "view-pop"
+          : "view-tab";
+      content.classList.add(transition);
+    }
     view.replaceChildren(content);
     mount(view);
     state.renderedAt = Date.now();
     if (moved) {
-      window.scrollTo(0, 0);
+      scroller.scrollTo(0, 0);
+      scroller.classList.remove("scrolled");
       view.focus({ preventScroll: true });
     }
   } catch (error) {
@@ -1621,8 +2092,14 @@ async function refresh() {
 }
 
 function enter() {
-  tabs.replaceChildren(...TABS.map(([key, href, label, symbol]) =>
-    h("a", { href, dataset: { tab: key } }, icon(symbol), label)));
+  const desktop = isDesktop();
+  document.documentElement.classList.toggle("desktop", desktop);
+  windowControls.hidden = !desktop;
+  tabs.replaceChildren(
+    h("span", { class: "tabbar-lens", "aria-hidden": "true" }),
+    ...TABS.map(([key, href, label, symbol]) =>
+      h("a", { href, dataset: { tab: key } }, icon(symbol), label)),
+  );
   tabs.hidden = false;
   refreshButton.hidden = false;
   render();
@@ -1631,7 +2108,27 @@ function enter() {
 async function start() {
   refreshButton.append(icon("refresh"));
   refreshButton.addEventListener("click", refresh);
-  mount(document.querySelector(".topbar"));
+  minimizeButton.append(icon("minimize"));
+  minimizeButton.addEventListener("click", () => desktopApi("/window/minimize", {}).catch(() => {}));
+  closeButton.append(icon("close"));
+  closeButton.addEventListener("click", () => desktopApi("/window/close", {}).catch(() => {}));
+  topbar.addEventListener("mousedown", (event) => {
+    if (!isDesktop() || event.button !== 0 || event.target.closest("a, button, input, select, textarea")) return;
+    desktopApi("/window/drag", {}).catch(() => {});
+  });
+  scroller.addEventListener("scroll", () => {
+    scroller.classList.toggle("scrolled", scroller.scrollTop > 8);
+  }, { passive: true });
+  document.addEventListener("pointermove", (event) => {
+    const surface = event.target?.closest?.(".glass-button, .round-button");
+    if (!surface) return;
+    const rect = surface.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    surface.style.setProperty("--gx", `${(((event.clientX - rect.left) / rect.width) * 100).toFixed(1)}%`);
+    surface.style.setProperty("--gy", `${(((event.clientY - rect.top) / rect.height) * 100).toFixed(1)}%`);
+  }, { passive: true });
+  window.addEventListener("resize", () => positionTabLens(true), { passive: true });
+  mount(topbar);
   window.addEventListener("hashchange", render);
   // Relay uploads every 90 seconds while it is open: show fresh numbers when you come back to the page.
   document.addEventListener("visibilitychange", () => {

@@ -1666,6 +1666,75 @@ impl Store {
         connection.execute("VACUUM INTO ?", params![destination.to_string_lossy()])?;
         Ok(())
     }
+
+    /// Lightweight database record and connection counts for the Server statistics screen.
+    pub fn stats(&self) -> Result<StoreStats> {
+        let now = iso_utc(self.now());
+        self.snapshot(|connection| {
+            let count = |sql: &str| -> rusqlite::Result<u64> {
+                let value: i64 = connection.query_row(sql, [], |row| row.get(0))?;
+                Ok(u64::try_from(value).unwrap_or(0))
+            };
+            let count_active = |sql: &str| -> rusqlite::Result<u64> {
+                let value: i64 = connection.query_row(sql, params![&now], |row| row.get(0))?;
+                Ok(u64::try_from(value).unwrap_or(0))
+            };
+            let samples = count("SELECT COUNT(*) FROM samples WHERE deleted_at IS NULL")?;
+            let categories = count("SELECT COUNT(*) FROM categories WHERE deleted_at IS NULL")?;
+            let workouts = count("SELECT COUNT(*) FROM workouts WHERE deleted_at IS NULL")?;
+            let food_entries = count("SELECT COUNT(*) FROM food_entries WHERE deleted_at IS NULL")?;
+            let daily_stats = count("SELECT COUNT(*) FROM daily_stats")?;
+            let data_types = count("SELECT COUNT(*) FROM types")?;
+            let uploads = count("SELECT COUNT(*) FROM uploads")?;
+            let devices = count("SELECT COUNT(*) FROM devices WHERE revoked_at IS NULL")?;
+            let agents =
+                count_active("SELECT COUNT(*) FROM agent_grants WHERE revoked_at IS NULL AND expires_at > ?1")?;
+            let web_sessions =
+                count_active("SELECT COUNT(*) FROM web_sessions WHERE revoked_at IS NULL AND expires_at > ?1")?;
+            let pending_writes = count("SELECT COUNT(*) FROM writes WHERE status IN ('pending', 'delete_requested')")?;
+            let total_writes = count("SELECT COUNT(*) FROM writes")?;
+            let last_upload_at = Self::last_upload_on(connection)?;
+            Ok(StoreStats {
+                samples,
+                categories,
+                workouts,
+                food_entries,
+                daily_stats,
+                data_types,
+                uploads,
+                devices,
+                agents,
+                web_sessions,
+                pending_writes,
+                total_writes,
+                last_upload_at,
+            })
+        })
+    }
+}
+
+/// Summary counts from SQLite for the Server statistics screen.
+#[derive(Debug, Clone, Default)]
+pub struct StoreStats {
+    pub samples: u64,
+    pub categories: u64,
+    pub workouts: u64,
+    pub food_entries: u64,
+    pub daily_stats: u64,
+    pub data_types: u64,
+    pub uploads: u64,
+    pub devices: u64,
+    pub agents: u64,
+    pub web_sessions: u64,
+    pub pending_writes: u64,
+    pub total_writes: u64,
+    pub last_upload_at: Option<String>,
+}
+
+impl StoreStats {
+    pub fn total_records(&self) -> u64 {
+        self.samples + self.categories + self.workouts + self.food_entries + self.daily_stats
+    }
 }
 
 fn upsert_records(transaction: &Transaction<'_>, records: &Records, device_id: &str, now: &str) -> Result<()> {

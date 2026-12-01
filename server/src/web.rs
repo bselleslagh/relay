@@ -449,6 +449,110 @@ pub async fn connect_decision(
     }
 }
 
+fn file_size(path: &std::path::Path) -> u64 {
+    std::fs::metadata(path).map(|metadata| metadata.len()).unwrap_or(0)
+}
+
+/// Server runtime, storage and data statistics for the Server screen.
+pub async fn stats(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let viewer = match require_viewer(&state, &headers).await {
+        Ok(viewer) => viewer,
+        Err(response) => return response,
+    };
+    let store = state.store.clone();
+    let running = state.control.is_running();
+    let uptime_seconds = state.control.uptime_seconds();
+    let started_at = state.control.started_utc();
+    let requests = state.requests.load(std::sync::atomic::Ordering::Relaxed);
+    let settings = state.settings.clone();
+    let desktop_backend = matches!(viewer, Viewer::Desktop)
+        .then(|| state.desktop.as_ref().map(|mode| mode.backend().clone()))
+        .flatten();
+    let desktop_mode = desktop_backend.is_some();
+    match blocking(move || -> Result<Value, StoreError> {
+        let counts = store.stats()?;
+        let desktop_info = desktop_backend.as_ref().map(|backend| backend.info());
+        let run_in_background = desktop_info
+            .as_ref()
+            .and_then(|info| info["run_in_background"].as_bool())
+            .unwrap_or(true);
+        let launch_at_login = desktop_info
+            .as_ref()
+            .and_then(|info| info["launch_at_login"].as_bool())
+            .unwrap_or(false);
+        let db_path = store.path();
+        let db_main = file_size(db_path);
+        let db_wal = file_size(&std::path::PathBuf::from(format!("{}-wal", db_path.display())));
+        let db_shm = file_size(&std::path::PathBuf::from(format!("{}-shm", db_path.display())));
+        let database_bytes = db_main + db_wal + db_shm;
+        let data_dir = db_path.parent();
+        let log_bytes = data_dir.map_or(0, |dir| file_size(&dir.join("relay-hub.log")));
+        let config_bytes = data_dir.map_or(0, |dir| file_size(&dir.join("config.json")));
+        let mut backups_count: u64 = 0;
+        let mut backups_bytes: u64 = 0;
+        if let Some(backups_dir) = data_dir.map(|dir| dir.join("backups"))
+            && let Ok(entries) = std::fs::read_dir(backups_dir)
+        {
+            for entry in entries.flatten() {
+                if let Ok(metadata) = entry.metadata()
+                    && metadata.is_file()
+                {
+                    backups_count += 1;
+                    backups_bytes += metadata.len();
+                }
+            }
+        }
+        let total_storage_bytes = database_bytes + log_bytes + config_bytes + backups_bytes;
+        Ok(json!({
+            "version": crate::VERSION,
+            "desktop": desktop_mode,
+            "running": running,
+            "run_in_background": run_in_background,
+            "launch_at_login": launch_at_login,
+            "uptime_seconds": uptime_seconds,
+            "started_at": started_at,
+            "requests": requests,
+            "port": settings.port,
+            "local_url": format!("http://127.0.0.1:{}", settings.port),
+            "public_url": settings.public_url,
+            "time_zone": settings.timezone,
+            "storage": {
+                "database_bytes": database_bytes,
+                "database_main_bytes": db_main,
+                "wal_bytes": db_wal,
+                "log_bytes": log_bytes,
+                "backups_count": backups_count,
+                "backups_bytes": backups_bytes,
+                "total_bytes": total_storage_bytes,
+            },
+            "records": {
+                "total": counts.total_records(),
+                "samples": counts.samples,
+                "categories": counts.categories,
+                "workouts": counts.workouts,
+                "food_entries": counts.food_entries,
+                "daily_stats": counts.daily_stats,
+                "data_types": counts.data_types,
+                "uploads": counts.uploads,
+                "last_upload_at": counts.last_upload_at,
+            },
+            "connections": {
+                "devices": counts.devices,
+                "agents": counts.agents,
+                "web_sessions": counts.web_sessions,
+                "pending_writes": counts.pending_writes,
+                "total_writes": counts.total_writes,
+            },
+        }))
+    })
+    .await
+    {
+        Ok(Ok(value)) => ok(&value),
+        Ok(Err(problem)) => internal(problem),
+        Err(join) => internal(join),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

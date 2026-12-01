@@ -21,7 +21,7 @@ use crate::hub::{Desktop, State};
 use crate::tailscale::Report;
 
 pub const LOG_FILE: &str = "relay-hub.log";
-const WINDOW: &str = "main";
+pub(crate) const WINDOW: &str = "main";
 const SETUP_PAGE: &str = "#/hub/setup";
 /// The dashboard's smoky ink, so the window never flashes white while it loads.
 const INK: Color = Color(6, 19, 22, 255);
@@ -69,6 +69,11 @@ pub fn run() -> std::process::ExitCode {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_dashboard(app, None)
         }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(move |app| {
@@ -85,8 +90,12 @@ pub fn run() -> std::process::ExitCode {
         }
     };
     app.run(|app, event| match event {
-        // Closing the window only hides it when the tray and hub are running; startup error windows exit normally.
-        RunEvent::ExitRequested { api, code: None, .. } if app.try_state::<Arc<Desktop>>().is_some() => {
+        // Closing the window only hides it when background mode is on and the hub is running.
+        RunEvent::ExitRequested { api, code: None, .. }
+            if app
+                .try_state::<Arc<Desktop>>()
+                .is_some_and(|desktop| desktop.run_in_background()) =>
+        {
             api.prevent_exit()
         }
         #[cfg(target_os = "macos")]
@@ -169,6 +178,17 @@ fn build_tray(app: &AppHandle, desktop: &Arc<Desktop>) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Dashboard", true, None::<&str>)?;
     let pair = MenuItem::with_id(app, "pair", "Pair iPhone…", true, None::<&str>)?;
     let copy = MenuItem::with_id(app, "copy", "Copy Hub URL", true, None::<&str>)?;
+    let toggle = MenuItem::with_id(
+        app,
+        "toggle",
+        if desktop.state().is_running() {
+            "Stop Server"
+        } else {
+            "Start Server"
+        },
+        true,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "quit", "Quit Relay Hub", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
@@ -179,12 +199,19 @@ fn build_tray(app: &AppHandle, desktop: &Arc<Desktop>) -> tauri::Result<()> {
             &pair,
             &copy,
             &PredefinedMenuItem::separator(app)?,
+            &toggle,
             &quit,
         ],
     )?;
     let label = status.clone();
+    let toggle_label = toggle.clone();
     desktop.on_state(move |state| {
         let _ = label.set_text(state.label());
+        let _ = toggle_label.set_text(if state.is_running() {
+            "Stop Server"
+        } else {
+            "Start Server"
+        });
     });
     TrayIconBuilder::with_id("relay-hub")
         .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
@@ -198,6 +225,15 @@ fn build_tray(app: &AppHandle, desktop: &Arc<Desktop>) -> tauri::Result<()> {
             "copy" => {
                 if let Some(desktop) = app.try_state::<Arc<Desktop>>() {
                     let _ = app.clipboard().write_text(desktop.hub_url());
+                }
+            }
+            "toggle" => {
+                if let Some(desktop) = app.try_state::<Arc<Desktop>>() {
+                    if desktop.state().is_running() {
+                        desktop.stop_serving();
+                    } else {
+                        desktop.start_serving();
+                    }
                 }
             }
             "quit" => {
@@ -234,6 +270,30 @@ fn inside(url: &Url, port: u16) -> bool {
     local || url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost") || url.as_str() == "about:blank"
 }
 
+/// On macOS, keep the rounded frame, shadow and resize handles of an overlay title bar while hiding the native
+/// traffic lights and titlebar separator so the dashboard can draw its own glass header cleanly.
+#[cfg(target_os = "macos")]
+fn hide_native_titlebar_buttons(window: &tauri::WebviewWindow) {
+    let target = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        use objc2_app_kit::{NSTitlebarSeparatorStyle, NSWindow, NSWindowButton};
+        if let Ok(ns_window) = target.ns_window() {
+            // SAFETY: Tauri hands back a valid NSWindow pointer for this window on the main thread.
+            let ns_window = unsafe { &*(ns_window as *const NSWindow) };
+            ns_window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+            for button in [
+                NSWindowButton::CloseButton,
+                NSWindowButton::MiniaturizeButton,
+                NSWindowButton::ZoomButton,
+            ] {
+                if let Some(view) = ns_window.standardWindowButton(button) {
+                    view.setHidden(true);
+                }
+            }
+        }
+    });
+}
+
 /// Show the dashboard, creating its window if needed, optionally on a page such as the setup.
 pub fn show_dashboard(app: &AppHandle, page: Option<&str>) {
     let Some(desktop) = app.try_state::<Arc<Desktop>>() else {
@@ -249,6 +309,8 @@ pub fn show_dashboard(app: &AppHandle, page: Option<&str>) {
         {
             let _ = window.navigate(url);
         }
+        #[cfg(target_os = "macos")]
+        hide_native_titlebar_buttons(&window);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -259,10 +321,11 @@ pub fn show_dashboard(app: &AppHandle, page: Option<&str>) {
     };
     let port = desktop.port();
     let opener = app.clone();
-    let built = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(url))
         .title("Relay Hub")
-        .inner_size(1180.0, 820.0)
-        .min_inner_size(380.0, 560.0)
+        .inner_size(1100.0, 760.0)
+        .resizable(false)
+        .maximizable(false)
         .background_color(INK)
         .center()
         .on_navigation(move |url| {
@@ -273,15 +336,34 @@ pub fn show_dashboard(app: &AppHandle, page: Option<&str>) {
                 tracing::warn!("could not open a link outside Relay Hub: {error}");
             }
             false
-        })
-        .build();
+        });
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.decorations(false);
+    let built = builder.build();
     match built {
         Ok(window) => {
+            #[cfg(target_os = "macos")]
+            hide_native_titlebar_buttons(&window);
             let hidden = window.clone();
+            let app_handle = app.clone();
+            let desktop_ref = desktop.inner().clone();
             window.on_window_event(move |event| {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    let _ = hidden.hide();
+                    if desktop_ref.run_in_background() {
+                        let _ = hidden.hide();
+                    } else {
+                        let app = app_handle.clone();
+                        let desktop = desktop_ref.clone();
+                        tauri::async_runtime::spawn(async move {
+                            desktop.stop().await;
+                            app.exit(0);
+                        });
+                    }
                 }
             });
         }

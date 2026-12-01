@@ -44,6 +44,9 @@ pub struct DesktopConfig {
     /// A fixed public address instead of the one detected from Tailscale Serve (advanced).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_url: Option<String>,
+    /// Keep Relay Hub running in the menu bar / tray when its window is closed.
+    #[serde(default = "default_run_in_background")]
+    pub run_in_background: bool,
 }
 
 fn default_port() -> u16 {
@@ -52,6 +55,10 @@ fn default_port() -> u16 {
 
 fn default_https_port() -> u16 {
     DEFAULT_HTTPS_PORT
+}
+
+fn default_run_in_background() -> bool {
+    true
 }
 
 /// Create `dir` (if needed) and restrict it to the current user (`0700` on Unix).
@@ -111,6 +118,7 @@ impl DesktopConfig {
             timezone: Some(system_timezone()),
             https_port: DEFAULT_HTTPS_PORT,
             public_url: None,
+            run_in_background: true,
         })
     }
 

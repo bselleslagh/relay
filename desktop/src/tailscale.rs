@@ -116,8 +116,10 @@ pub fn run(binary: &Path, args: &[&str], timeout: Duration, stop_when: fn(&str) 
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    for reader in readers {
-        let _ = reader.join();
+    if !timed_out {
+        for reader in readers {
+            let _ = reader.join();
+        }
     }
     Ok(Output {
         success,
@@ -694,7 +696,7 @@ mod tests {
         assert!(quick.success && quick.text.contains("hello") && quick.text.contains("oops"));
         let slow = run(
             Path::new("/bin/sh"),
-            &["-c", "echo https://login.tailscale.com/f/serve?node=1; sleep 30"],
+            &["-c", "echo https://login.tailscale.com/f/serve?node=1; exec sleep 30"],
             Duration::from_secs(10),
             waits_for_admin,
         )?;

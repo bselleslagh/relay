@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 
-use relay_hub::{DesktopBackend, DesktopMode, Hub, Settings, Store};
+use relay_hub::{DesktopBackend, DesktopMode, Hub, ServerControl, Settings, Store};
 use tokio::sync::{Mutex, oneshot};
 
 use crate::config::{self, DesktopConfig};
@@ -15,6 +15,7 @@ use crate::tailscale::Report;
 pub enum State {
     Starting,
     Running { public_url: String },
+    Stopped { public_url: String },
     Failed(String),
 }
 
@@ -23,8 +24,12 @@ impl State {
         match self {
             State::Starting => "Relay Hub · Starting…".into(),
             State::Running { .. } => "Relay Hub · Running".into(),
-            State::Failed(_) => "Relay Hub · Stopped".into(),
+            State::Stopped { .. } | State::Failed(_) => "Relay Hub · Stopped".into(),
         }
+    }
+
+    pub fn is_running(&self) -> bool {
+        matches!(self, State::Running { .. })
     }
 }
 
@@ -40,6 +45,7 @@ pub struct Desktop {
     pub data_dir: PathBuf,
     /// Opens the desktop window signed in; lives only as long as this process.
     pub secret: String,
+    control: Arc<ServerControl>,
     config: StdMutex<DesktopConfig>,
     server: Mutex<Option<Running>>,
     state: StdMutex<State>,
@@ -55,6 +61,7 @@ impl Desktop {
         Ok(Arc::new(Desktop {
             data_dir,
             secret: relay_hub::secrets::token_urlsafe32().map_err(|error| error.to_string())?,
+            control: ServerControl::new(relay_hub::time::iso_utc(jiff::Timestamp::now())),
             config: StdMutex::new(config),
             server: Mutex::new(None),
             state: StdMutex::new(State::Starting),
@@ -78,6 +85,33 @@ impl Desktop {
 
     pub fn port(&self) -> u16 {
         lock(&self.config).port
+    }
+
+    pub fn run_in_background(&self) -> bool {
+        lock(&self.config).run_in_background
+    }
+
+    /// Pause serving external iPhone/MCP traffic while keeping the desktop window open.
+    pub fn stop_serving(&self) {
+        self.control.set_running(false, None);
+        let public_url = match self.state() {
+            State::Running { public_url } | State::Stopped { public_url } => public_url,
+            _ => self.local_url(),
+        };
+        tracing::info!("Relay Hub paused by user");
+        self.set_state(State::Stopped { public_url });
+    }
+
+    /// Resume serving external iPhone/MCP traffic after pausing.
+    pub fn start_serving(&self) {
+        self.control
+            .set_running(true, Some(relay_hub::time::iso_utc(jiff::Timestamp::now())));
+        let public_url = match self.state() {
+            State::Running { public_url } | State::Stopped { public_url } => public_url,
+            _ => self.local_url(),
+        };
+        tracing::info!("Relay Hub resumed by user");
+        self.set_state(State::Running { public_url });
     }
 
     pub fn database(&self) -> PathBuf {
@@ -107,7 +141,7 @@ impl Desktop {
     /// The address the iPhone and agents use: Tailscale Serve's when it is on, otherwise this computer's.
     pub fn hub_url(&self) -> String {
         match self.state() {
-            State::Running { public_url } => public_url,
+            State::Running { public_url } | State::Stopped { public_url } => public_url,
             _ => self.local_url(),
         }
     }
@@ -217,8 +251,13 @@ impl Desktop {
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| format!("Relay Hub could not open its database: {error}"))?;
+        self.control
+            .set_running(true, Some(relay_hub::time::iso_utc(jiff::Timestamp::now())));
         let mode = DesktopMode::new(self.secret.clone(), backend).with_stdio_command(self.stdio_command());
-        let router = Hub::new(settings, Arc::new(store)).desktop(mode).router();
+        let router = Hub::new(settings, Arc::new(store))
+            .desktop(mode)
+            .control(self.control.clone())
+            .router();
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tauri::async_runtime::spawn(async move {
             let listener = match tokio::net::TcpListener::from_std(listener) {

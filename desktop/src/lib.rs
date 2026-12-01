@@ -17,7 +17,10 @@ pub fn stdio() -> std::process::ExitCode {
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let dir = config::data_dir()?;
         let (config, _) = config::DesktopConfig::load_or_create(&dir)?;
-        let settings = relay_hub::Settings::new(config::database(&dir), config.mcp_token.clone(), &config.time_zone())?;
+        let database = config::database(&dir);
+        let settings = relay_hub::Settings::new(&database, config.mcp_token.clone(), &config.time_zone())?;
+        // Create the database before hardening so a fresh `mcp-stdio` launch also writes a 0600 SQLite file.
+        drop(relay_hub::Store::open(&database)?);
         config::harden_data_dir(&dir);
         relay_hub::cli::run_mcp_stdio(settings)
     })();

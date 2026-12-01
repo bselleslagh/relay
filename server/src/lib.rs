@@ -32,7 +32,7 @@ pub mod web;
 /// This hub's version, reported to MCP clients, the web UI and in the plugin's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub use app::{Hub, serve};
+pub use app::{Hub, ServerControl, serve};
 pub use config::Settings;
 pub use desktop::{DesktopBackend, DesktopMode};
 pub use store::Store;

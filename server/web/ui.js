@@ -83,6 +83,7 @@ const ICONS = {
   chevron: [["path", { d: "m9 5 7 7-7 7" }]],
   back: [["path", { d: "m15 5-7 7 7 7" }]],
   plus: [["path", { d: "M12 5v14M5 12h14" }]],
+  minimize: [["path", { d: "M6.5 12h11" }]],
   close: [["path", { d: "m6.5 6.5 11 11m0-11-11 11" }]],
   lock: [["rect", { x: 5, y: 10.5, width: 14, height: 10, rx: 2.5 }], ["path", { d: "M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3" }]],
   check: [["circle", { cx: 12, cy: 12, r: 8.5 }], ["path", { d: "m8.4 12.2 2.5 2.5 4.7-5" }]],
@@ -111,6 +112,15 @@ const ICONS = {
   ],
   shield: [["path", { d: "M12 3.5 5 6.3v5.2c0 4.3 3 7.7 7 9 4-1.3 7-4.7 7-9V6.3z" }], ["path", { d: "m9 12 2.2 2.2 3.9-4.2" }]],
   link: [["path", { d: "M10 14a4.2 4.2 0 0 0 6 0l3-3a4.2 4.2 0 0 0-6-6l-1.2 1.2M14 10a4.2 4.2 0 0 0-6 0l-3 3a4.2 4.2 0 0 0 6 6l1.2-1.2" }]],
+  server: [
+    ["rect", { x: 4, y: 4.5, width: 16, height: 6.2, rx: 2 }],
+    ["rect", { x: 4, y: 13.3, width: 16, height: 6.2, rx: 2 }],
+    ["path", { d: "M8 7.6h.01M8 16.4h.01", "stroke-width": 2.4 }],
+    ["path", { d: "M12 7.6h4.5M12 16.4h4.5" }],
+  ],
+  stop: [["rect", { x: 6, y: 6, width: 12, height: 12, rx: 2.5 }]],
+  play: [["path", { d: "M7.5 5.8v12.4a1 1 0 0 0 1.5.86l10.2-6.2a1 1 0 0 0 0-1.72L9 4.94a1 1 0 0 0-1.5.86z" }]],
+  power: [["path", { d: "M12 3.5v8M7.5 6.2a7.5 7.5 0 1 0 9 0" }]],
 };
 
 export function icon(name, label) {
@@ -219,6 +229,32 @@ export function ago(iso) {
   const hours = Math.round(minutes / 60);
   if (hours < 48) return `${hours} h ago`;
   return `${Math.round(hours / 24)} days ago`;
+}
+
+export function formatBytes(count) {
+  if (count === null || count === undefined || Number.isNaN(count)) return "—";
+  if (count < 1024) return `${count} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = count / 1024;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  return `${number(value, value >= 100 ? 0 : 1)} ${units[index]}`;
+}
+
+export function formatUptime(seconds) {
+  if (seconds === null || seconds === undefined || Number.isNaN(seconds)) return "—";
+  const total = Math.max(0, Math.floor(seconds));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d ${minutes}m`;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  if (minutes > 0) return `${minutes}m ${secs}s`;
+  return `${secs}s`;
 }
 
 export const sentence = (text) => (text ? text.charAt(0).toUpperCase() + text.slice(1).replaceAll("_", " ") : "");

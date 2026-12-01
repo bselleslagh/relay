@@ -59,7 +59,7 @@ enum WearablesPayloadBuilder {
                 sleep.append(row)
             } else if let workout = sample as? HKWorkout {
                 guard workout.duration.isFinite else { continue }
-                row["type"] = workoutName(workout.workoutActivityType)
+                row["type"] = PayloadBuilder.workoutName(workout.workoutActivityType)
                 var values: [[String: Any]] = [["type": "duration", "value": workout.duration, "unit": "s"]]
                 let stats: [(HKQuantityTypeIdentifier, String, HKUnit, String)] = [
                     (.activeEnergyBurned, "activeEnergyBurned", .kilocalorie(), "kcal"),

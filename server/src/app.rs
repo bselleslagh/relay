@@ -3,7 +3,8 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Instant;
 
 use axum::Router;
@@ -32,6 +33,61 @@ use crate::web;
 /// MCP requests are small; the SDK limits them to 4 MiB.
 pub const MCP_BODY_LIMIT: usize = 4 * 1024 * 1024;
 
+/// Live run/stop switch shared between the embedded hub and the desktop app.
+pub struct ServerControl {
+    running: AtomicBool,
+    started_at: StdMutex<Instant>,
+    started_utc: StdMutex<String>,
+}
+
+impl ServerControl {
+    pub fn new(started_utc: String) -> Arc<ServerControl> {
+        Arc::new(ServerControl {
+            running: AtomicBool::new(true),
+            started_at: StdMutex::new(Instant::now()),
+            started_utc: StdMutex::new(started_utc),
+        })
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
+    }
+
+    pub fn set_running(&self, running: bool, now_utc: Option<String>) {
+        let was_running = self.running.swap(running, Ordering::Relaxed);
+        if running && !was_running {
+            *self
+                .started_at
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+            if let Some(utc) = now_utc {
+                *self
+                    .started_utc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = utc;
+            }
+        }
+    }
+
+    pub fn uptime_seconds(&self) -> u64 {
+        if !self.is_running() {
+            return 0;
+        }
+        self.started_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .elapsed()
+            .as_secs()
+    }
+
+    pub fn started_utc(&self) -> String {
+        self.started_utc
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
 /// Shared by every request.
 pub struct HubState {
     pub settings: Arc<Settings>,
@@ -40,6 +96,8 @@ pub struct HubState {
     pub oauth: Option<Arc<OAuth>>,
     pub repository: Option<Arc<Repository>>,
     pub desktop: Option<DesktopMode>,
+    pub control: Arc<ServerControl>,
+    pub requests: AtomicU64,
 }
 
 impl HubState {
@@ -71,6 +129,7 @@ pub struct Hub {
     settings: Settings,
     store: Arc<Store>,
     desktop: Option<DesktopMode>,
+    control: Option<Arc<ServerControl>>,
 }
 
 impl Hub {
@@ -79,6 +138,7 @@ impl Hub {
             settings,
             store,
             desktop: None,
+            control: None,
         }
     }
 
@@ -90,6 +150,11 @@ impl Hub {
 
     pub fn desktop(mut self, desktop: DesktopMode) -> Hub {
         self.desktop = Some(desktop);
+        self
+    }
+
+    pub fn control(mut self, control: Arc<ServerControl>) -> Hub {
+        self.control = Some(control);
         self
     }
 
@@ -107,6 +172,8 @@ impl Hub {
             .public_url
             .as_deref()
             .map(|url| Arc::new(Repository::build(&agents::plugin_files(url))));
+        let started_utc = crate::time::iso_utc(self.store.now());
+        let control = self.control.unwrap_or_else(|| ServerControl::new(started_utc));
         Arc::new(HubState {
             tools: ToolContext {
                 store: self.store.clone(),
@@ -117,6 +184,8 @@ impl Hub {
             oauth,
             repository,
             desktop: self.desktop,
+            control,
+            requests: AtomicU64::new(0),
         })
     }
 
@@ -145,6 +214,7 @@ pub fn router(state: AppState) -> Router {
         .route("/web/api/sign-in", post(web::sign_in))
         .route("/web/api/sign-out", post(web::sign_out))
         .route("/web/api/tools/{tool}", post(web::call_tool))
+        .route("/web/api/stats", get(web::stats))
         .route("/web/api/agents", get(web::agents))
         .route("/web/api/agents/{grant_id}/revoke", post(web::revoke_agent))
         .route(
@@ -169,7 +239,17 @@ pub fn router(state: AppState) -> Router {
             .route("/web/api/desktop/timezone", post(desktop::set_timezone))
             .route("/web/api/desktop/open-url", post(desktop::open_url))
             .route("/web/api/desktop/copy", post(desktop::copy))
-            .route("/web/api/desktop/restart", post(desktop::restart));
+            .route("/web/api/desktop/restart", post(desktop::restart))
+            .route("/web/api/desktop/stop", post(desktop::stop_server))
+            .route("/web/api/desktop/start", post(desktop::start_server))
+            .route("/web/api/desktop/background", post(desktop::set_run_in_background))
+            .route("/web/api/desktop/autostart", post(desktop::set_launch_at_login))
+            .route("/web/api/desktop/updates/check", post(desktop::check_update))
+            .route("/web/api/desktop/updates/install", post(desktop::install_update))
+            .route("/web/api/desktop/quit", post(desktop::quit_app))
+            .route("/web/api/desktop/window/minimize", post(desktop::minimize_window))
+            .route("/web/api/desktop/window/close", post(desktop::close_window))
+            .route("/web/api/desktop/window/drag", post(desktop::start_dragging));
     }
     if state.oauth.is_some() {
         let preflight_get = || async { oauth::preflight("GET, OPTIONS") };
@@ -205,16 +285,42 @@ pub fn router(state: AppState) -> Router {
             device_api::tailnet_identity,
         ));
     }
-    app.layer(middleware::from_fn(log_requests)).with_state(state)
+    app.layer(middleware::from_fn_with_state(state.clone(), gate_stopped))
+        .layer(middleware::from_fn_with_state(state.clone(), log_requests))
+        .with_state(state)
+}
+
+/// When the user stops the server from the desktop app, refuse all external/iPhone/MCP/healthz traffic while keeping
+/// the local desktop dashboard and its control endpoints reachable so the user can start the server again.
+async fn gate_stopped(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    if state.control.is_running() {
+        return next.run(request).await;
+    }
+    let path = request.uri().path();
+    let local_ui = state.is_local_desktop(request.headers())
+        && (path == "/" || path.starts_with("/web/") || path == "/desktop/bootstrap");
+    if local_ui {
+        return next.run(request).await;
+    }
+    if path == "/healthz" {
+        return json_response(StatusCode::SERVICE_UNAVAILABLE, &json!({"status": "stopped"}));
+    }
+    json_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &json!({"error": "Relay Hub is stopped. Start it from the Relay Hub desktop app."}),
+    )
 }
 
 /// One line per request: method, route, status and time. Query strings carry OAuth codes, so they are never logged.
-async fn log_requests(request: Request, next: Next) -> Response {
+async fn log_requests(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let path = request.extensions().get::<MatchedPath>().map_or_else(
         || request.uri().path().to_string(),
         |matched| matched.as_str().to_string(),
     );
+    if path != "/healthz" {
+        state.requests.fetch_add(1, Ordering::Relaxed);
+    }
     let started = Instant::now();
     let response = next.run(request).await;
     let status = response.status().as_u16();

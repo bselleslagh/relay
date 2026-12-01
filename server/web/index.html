@@ -20,16 +20,24 @@
 </head>
 <body>
   <div class="atmosphere" aria-hidden="true"></div>
-  <header class="topbar">
+  <header class="topbar" id="topbar">
     <a class="brand" href="#/" aria-label="Relay Hub, today">
       <canvas class="pixel-mark" data-pixel="heart" width="32" height="32" aria-hidden="true"></canvas>
       <span>Relay</span>
     </a>
-    <button class="round-button" type="button" id="refresh" aria-label="Refresh" hidden></button>
+    <div class="topbar-actions">
+      <button class="round-button" type="button" id="refresh" aria-label="Refresh" hidden></button>
+      <div class="window-controls" id="window-controls" hidden>
+        <button class="round-button window-button" type="button" id="window-minimize" aria-label="Minimize window" title="Minimize"></button>
+        <button class="round-button window-button window-close" type="button" id="window-close" aria-label="Close window" title="Hide to menu bar"></button>
+      </div>
+    </div>
   </header>
-  <main id="view" tabindex="-1" aria-live="polite">
-    <p class="boot">Loading…</p>
-  </main>
+  <div class="scroll-shell" id="scroller">
+    <main id="view" tabindex="-1" aria-live="polite">
+      <p class="boot">Loading…</p>
+    </main>
+  </div>
   <nav class="tabbar" id="tabs" aria-label="Sections" hidden></nav>
   <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
   <noscript><p class="boot">Relay Hub needs JavaScript to show your data.</p></noscript>

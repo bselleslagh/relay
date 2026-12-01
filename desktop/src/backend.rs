@@ -4,9 +4,11 @@ use std::sync::Arc;
 
 use relay_hub::DesktopBackend;
 use serde_json::{Value, json};
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
+use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_updater::UpdaterExt;
 
 use crate::config;
 use crate::hub::Desktop;
@@ -58,6 +60,8 @@ impl<R: Runtime> DesktopBackend for Backend<R> {
             "time_zones": relay_hub::time::zone_names(),
             "mcp_stdio": self.desktop.stdio_command(),
             "public_url": self.public_url(),
+            "run_in_background": config.run_in_background,
+            "launch_at_login": self.app.autolaunch().is_enabled().unwrap_or(false),
         })
     }
 
@@ -131,6 +135,112 @@ impl<R: Runtime> DesktopBackend for Backend<R> {
 
     fn restart(&self) -> Result<(), String> {
         self.desktop.schedule_restart(self.shared());
+        Ok(())
+    }
+
+    fn stop_server(&self) -> Result<(), String> {
+        self.desktop.stop_serving();
+        Ok(())
+    }
+
+    fn start_server(&self) -> Result<(), String> {
+        self.desktop.start_serving();
+        Ok(())
+    }
+
+    fn set_run_in_background(&self, enabled: bool) -> Result<(), String> {
+        self.desktop.update_config(|config| config.run_in_background = enabled)
+    }
+
+    fn set_launch_at_login(&self, enabled: bool) -> Result<(), String> {
+        let manager = self.app.autolaunch();
+        let result = if enabled { manager.enable() } else { manager.disable() };
+        result.map_err(|error| format!("Could not update launch at login: {error}"))
+    }
+
+    fn check_update(&self) -> Result<Value, String> {
+        let updater = self
+            .app
+            .updater()
+            .map_err(|error| format!("Could not initialize updates: {error}"))?;
+        let update = tauri::async_runtime::block_on(updater.check())
+            .map_err(|error| format!("Could not check for updates: {error}"))?;
+        match update {
+            Some(update) => Ok(json!({
+                "available": true,
+                "current_version": update.current_version,
+                "version": update.version,
+                "notes": update.body,
+                "date": update.date.map(|date| date.to_string()),
+            })),
+            None => Ok(json!({
+                "available": false,
+                "current_version": env!("CARGO_PKG_VERSION"),
+            })),
+        }
+    }
+
+    fn install_update(&self) -> Result<(), String> {
+        let updater = self
+            .app
+            .updater()
+            .map_err(|error| format!("Could not initialize updates: {error}"))?;
+        let update = tauri::async_runtime::block_on(updater.check())
+            .map_err(|error| format!("Could not check for updates: {error}"))?;
+        let Some(update) = update else {
+            return Err("Relay Hub is already up to date.".into());
+        };
+        tauri::async_runtime::block_on(update.download_and_install(|_, _| {}, || {}))
+            .map_err(|error| format!("Could not install update: {error}"))?;
+        let app = self.app.clone();
+        let desktop = self.desktop.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            desktop.stop().await;
+            app.restart();
+        });
+        Ok(())
+    }
+
+    fn quit_app(&self) -> Result<(), String> {
+        let app = self.app.clone();
+        let desktop = self.desktop.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            desktop.stop().await;
+            app.exit(0);
+        });
+        Ok(())
+    }
+
+    fn minimize_window(&self) -> Result<(), String> {
+        if let Some(window) = self.app.get_webview_window(crate::app::WINDOW) {
+            window
+                .minimize()
+                .map_err(|error| format!("Could not minimize the window: {error}"))?;
+        }
+        Ok(())
+    }
+
+    fn close_window(&self) -> Result<(), String> {
+        if self.desktop.run_in_background() {
+            if let Some(window) = self.app.get_webview_window(crate::app::WINDOW) {
+                window
+                    .hide()
+                    .map_err(|error| format!("Could not hide the window: {error}"))?;
+            }
+            Ok(())
+        } else {
+            self.quit_app()
+        }
+    }
+
+    fn start_dragging(&self) -> Result<(), String> {
+        if let Some(window) = self.app.get_webview_window(crate::app::WINDOW) {
+            window
+                .start_dragging()
+                .map_err(|error| format!("Could not move the window: {error}"))?;
+        }
         Ok(())
     }
 }

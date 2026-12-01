@@ -642,3 +642,25 @@ async fn agents_api_without_public_url_omits_oauth_install_and_hides_token() -> 
     assert_eq!(info["token_env"], "RELAY_HUB_MCP_TOKEN");
     Ok(())
 }
+
+#[tokio::test]
+async fn server_stats_report_runtime_storage_and_counts() -> TestResult {
+    let env = Env::new();
+    let mut browser = env.client(BASE);
+    assert_eq!(browser.get("/web/api/stats").await.code(), 401);
+    sign_in(&mut browser, &env).await;
+    let response = browser.get("/web/api/stats").await;
+    assert_eq!(response.code(), 200);
+    let stats = response.json();
+    assert!(stats["uptime_seconds"].as_u64().is_some());
+    assert!(stats["started_at"].as_str().is_some_and(|text| !text.is_empty()));
+    assert!(stats["requests"].as_u64().unwrap_or(0) >= 2);
+    assert!(stats["storage"]["database_bytes"].as_u64().unwrap_or(0) > 0);
+    assert!(
+        stats["storage"]["total_bytes"].as_u64().unwrap_or(0)
+            >= stats["storage"]["database_bytes"].as_u64().unwrap_or(0)
+    );
+    assert_eq!(stats["records"]["total"], 0);
+    assert_eq!(stats["connections"]["web_sessions"], 1);
+    Ok(())
+}

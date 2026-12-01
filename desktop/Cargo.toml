@@ -1,6 +1,6 @@
 [package]
 name = "relay-desktop"
-version = "0.1.0"
+version = "0.1.0" # x-release-please-version
 edition = "2024"
 rust-version = "1.88"
 description = "Relay Hub for macOS, Windows and Linux: the hub for the Relay iPhone app, with a menu bar icon and guided setup."

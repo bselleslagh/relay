@@ -1,15 +1,18 @@
-# Builds signed, notarized Relay Hub desktop installers and updater artifacts and publishes them to GitHub Releases.
-# Triggered by pushing a `desktop-v*` tag (e.g. `desktop-v0.1.0`) or manually via Actions -> Release Desktop App.
-name: Release Desktop App
+# Unified versioning and desktop releases powered by Release Please.
+# - Every merge to `main` runs Release Please to maintain a single Release PR with semver bumps across the iOS app,
+#   Rust server, and Tauri desktop app plus an auto-generated CHANGELOG.md.
+# - Merging the Release PR creates the `vX.Y.Z` tag and GitHub Release, then immediately builds, signs, notarizes, and
+#   attaches the macOS, Windows, and Linux installers + `latest.json` updater manifest to that release.
+# - You can also trigger a desktop release build manually via Actions -> Release -> Run workflow.
+name: Release
 
 on:
   push:
-    tags:
-      - "desktop-v*"
+    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. desktop-v0.1.0); defaults to desktop-v<desktop/Cargo.toml version>"
+        description: "Release tag (e.g. v0.2.0); defaults to v<version.txt>"
         required: false
         type: string
       draft:
@@ -20,39 +23,70 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
-  group: release-desktop-${{ github.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  release-please:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+      release_id: ${{ steps.release.outputs.id }}
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
   prepare:
+    needs: release-please
+    if: ${{ always() && (github.event_name == 'workflow_dispatch' || needs.release-please.outputs.release_created == 'true') }}
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      release_id: ${{ steps.meta.outputs.release_id }}
+      checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
       draft: ${{ steps.meta.outputs.draft }}
     steps:
       - uses: actions/checkout@v4
       - id: meta
         shell: bash
         run: |
-          if [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            TAG="${{ github.ref_name }}"
+          if [ "${{ needs.release-please.outputs.release_created }}" = "true" ]; then
+            TAG="${{ needs.release-please.outputs.tag_name }}"
+            VER="${{ needs.release-please.outputs.version }}"
+            RELEASE_ID="${{ needs.release-please.outputs.release_id }}"
+            CHECKOUT_REF="$TAG"
+            DRAFT="false"
           else
-            VER=$(grep -m1 '^version = ' desktop/Cargo.toml | sed 's/version = "\(.*\)"/\1/')
-            TAG="desktop-v${VER}"
+            if [ -n "${{ inputs.tag }}" ]; then
+              TAG="${{ inputs.tag }}"
+            else
+              VER_FILE=$(tr -d '[:space:]' < version.txt)
+              TAG="v${VER_FILE}"
+            fi
+            VER="${TAG#desktop-v}"
+            VER="${VER#v}"
+            RELEASE_ID=""
+            CHECKOUT_REF="${{ github.sha }}"
+            DRAFT="${{ inputs.draft || 'false' }}"
           fi
-          VER="${TAG#desktop-v}"
-          VER="${VER#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
-          echo "draft=${{ inputs.draft || 'false' }}" >> "$GITHUB_OUTPUT"
+          echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
+          echo "checkout_ref=${CHECKOUT_REF}" >> "$GITHUB_OUTPUT"
+          echo "draft=${DRAFT}" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: prepare
@@ -70,6 +104,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
 
       - name: Install Linux desktop dependencies
         if: matrix.platform == 'ubuntu-22.04'
@@ -135,7 +171,27 @@ jobs:
             echo "APPLE_API_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
           fi
 
-      - name: Build and publish Relay Hub desktop installers
+      - name: Attach Relay Hub installers to Release Please release
+        if: needs.prepare.outputs.release_id != ''
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: desktop
+          tauriScript: tauri
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          includeUpdaterJson: true
+          args: ${{ matrix.args }}
+
+      - name: Build and publish Relay Hub installers (manual dispatch)
+        if: needs.prepare.outputs.release_id == ''
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -150,13 +206,13 @@ jobs:
           projectPath: desktop
           tauriScript: tauri
           tagName: ${{ needs.prepare.outputs.tag }}
-          releaseName: "Relay Hub v${{ needs.prepare.outputs.version }}"
+          releaseName: "Relay v${{ needs.prepare.outputs.version }}"
           releaseBody: |
-            Download the installer for your computer below:
+            Download the Relay Hub desktop installer for your computer below:
 
-            - **macOS (Apple Silicon & Intel):** `Relay Hub_${{ needs.prepare.outputs.version }}_universal.dmg` — open and drag **Relay Hub** to Applications.
+            - **macOS (Apple Silicon & Intel):** `Relay.Hub_${{ needs.prepare.outputs.version }}_universal.dmg` — open and drag **Relay Hub** to Applications.
             - **Windows:** `.msi` or `-setup.exe` installer.
-            - **Linux:** `.AppImage` or `.deb` package.
+            - **Linux:** `.AppImage`, `.deb`, or `.rpm` package.
 
             Installed desktop apps check for future updates automatically from the **Server** tab.
           releaseDraft: ${{ needs.prepare.outputs.draft == 'true' }}

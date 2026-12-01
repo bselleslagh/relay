@@ -1,0 +1,69 @@
+# Relay Hub (server/) and the desktop app (desktop/): formatting, lints and tests on Linux, and the desktop app built
+# and tested on macOS and Windows, where Tauri uses WKWebView and WebView2.
+name: Rust
+
+on:
+  push:
+    branches: [main]
+    paths: ["server/**", "desktop/**", "Cargo.toml", "Cargo.lock", "rustfmt.toml", ".github/workflows/rust.yml"]
+  pull_request:
+    paths: ["server/**", "desktop/**", "Cargo.toml", "Cargo.lock", "rustfmt.toml", ".github/workflows/rust.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Desktop app system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev build-essential pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo build --release -p relay-hub -p relay-desktop
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo build --release -p relay-desktop
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image and check its health check
+        run: |
+          docker build -f server/Dockerfile -t relay-hub:ci .
+          docker run -d --name hub -e RELAY_HUB_MCP_TOKEN=$(openssl rand -hex 32) --read-only --tmpfs /tmp --health-interval=2s relay-hub:ci
+          for attempt in $(seq 1 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' hub)" = healthy ] && exit 0
+            sleep 1
+          done
+          docker logs hub
+          exit 1

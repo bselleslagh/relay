@@ -11,6 +11,7 @@
 <p align="center">
   <a href="#get-started">Get started</a> ·
   <a href="server/README.md">Run Relay Hub</a> ·
+  <a href="desktop/README.md">Desktop app</a> ·
   <a href="docs/COVERAGE.md">Health data coverage</a> ·
   <a href="server/README.md#connect-an-ai-assistant">Connect an AI assistant</a>
 </p>
@@ -59,17 +60,18 @@ One server is active at a time. To change server type, disconnect explicitly in 
 | AI meal logging | An assistant logs meals over MCP; Relay saves each one to Apple Health as a food entry. |
 | Web UI | Browse today's numbers, every data type, sleep stages, workouts and nutrition in your browser, and log meals. Same look as the app, signed in with a one-time code. |
 | AI apps & MCP | Connect Claude Code, Codex, Cursor, VS Code or any MCP app from one page in the web UI. Apps sign in with OAuth through your browser; no token to copy. |
+| Desktop app | Run Relay Hub on your Mac, Windows or Linux computer instead of a server: a menu bar / tray app with guided setup for Tailscale, iPhone pairing and AI apps. |
 | Native interface | SwiftUI, Liquid Glass navigation, system controls, accessibility text sizes and Reduce Motion support. |
 
 ## Get started
 
-You need **iOS 26+**, **Xcode 26+**, an always-on machine for [Relay Hub](server/README.md) that your iPhone can reach over HTTPS (for example on your tailnet), and an Apple signing team that supports the app's HealthKit entitlements. The source includes the generated Xcode project and has no external runtime packages.
+You need **iOS 26+**, **Xcode 26+**, a computer for Relay Hub that your iPhone can reach over HTTPS (for example on your tailnet), and an Apple signing team that supports the app's HealthKit entitlements. The source includes the generated Xcode project and has no external runtime packages.
 
-1. Run Relay Hub on your server: see [the Relay Hub guide](server/README.md). Expose it with `tailscale serve` so it has an HTTPS `*.ts.net` address.
+1. Run Relay Hub. Either open the [Relay Hub desktop app](desktop/README.md) on your Mac, Windows or Linux computer and follow its setup, which turns on Tailscale Serve for you, or run it with Docker on an always-on server: see [the Relay Hub guide](server/README.md) and expose it with `tailscale serve` so it has an HTTPS `*.ts.net` address.
 2. Open `Relay.xcodeproj` in Xcode 26 or newer (built here with Xcode 27).
 3. Select the **Relay** target → **Signing & Capabilities** → choose your Apple development team. The HealthKit and background delivery entitlements are included. You need a signing team/provisioning profile that supports them.
 4. Connect and unlock your iPhone running iOS 26 or newer. Enable Developer Mode when Xcode requests it. Select it as the run destination and Run.
-5. On the server, run `docker compose exec relay-hub relay-hub pair-device`. In Relay, tap **Connect your Relay Hub**, enter the hub address and the one-time code.
+5. Create a one-time pairing code: **Generate pairing code** in the desktop app, or `docker compose exec relay-hub relay-hub pair-device` on a server. In Relay, tap **Connect your Relay Hub**, enter the hub address and the code.
 6. Choose Health access and allow the types you want. The same sheet asks to write six nutrition types, used only for meals your assistant logs. Keep Relay open for the first import. Afterwards, HealthKit observer events and system-scheduled background tasks provide automatic opportunities to sync.
 
 For a private local signing override, create the git-ignored `Config/Local.xcconfig` with the following settings. Keep your bundle identifier stable for updates so that existing app data and Keychain credentials remain accessible. Never put tokens or pairing codes there.
@@ -96,7 +98,7 @@ Apple does not reveal denied read permissions. Empty results can mean no data or
 
 ## Relay Hub and your AI assistant
 
-Relay Hub stores what Relay uploads in SQLite and serves it over MCP. Its tools let an assistant:
+Relay Hub stores what Relay uploads in SQLite and serves it over MCP. It is a single Rust binary, run with Docker on a server or inside the desktop app. Its tools let an assistant:
 
 - list data types, and read daily summaries, raw samples, sleep nights and workouts;
 - read nutrition totals and a food log;
@@ -115,7 +117,7 @@ xcodegen generate
 xcodebuild -project Relay.xcodeproj -scheme Relay \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
   -parallel-testing-enabled NO test
-cd server && uv run pytest
+cargo test --workspace   # Relay Hub and the desktop app
 ```
 
 **Versioning.** The app's version is 0.0.N, where N counts the changes merged to `main` since versioning started: the first merge gives 0.0.1, the next 0.0.2. The build number is N + 2, so it stays above the last manual TestFlight build. After every merge, the [Bump app version](.github/workflows/version.yml) workflow runs `scripts/bump_version.py`, commits the version to `main` as `chore(release): <version>` and tags it `v<version>`. Merges that land close together can share one release. Merge pull requests with squash or a merge commit (a rebase merge counts each of its commits), wait for the workflow to finish and pull `main` before archiving a TestFlight build, and don't change the version by hand.
@@ -129,7 +131,8 @@ The decorative artwork beside “You move. Relay keeps up.” cycles through gym
 - `Relay/Sync`: background scheduling and persisted upload/checkpoint lifecycle.
 - `Relay/UI`: native tabs, design components, setup and status screens.
 - `RelayTests`, `RelayUITests`: transfer, security, unit conversion, payload and navigation tests.
-- `server`: Relay Hub (Python, FastMCP, SQLite, Docker) and its web UI (`server/relay_hub/web`).
+- `server`: Relay Hub (Rust: Axum, SQLite, MCP, OAuth 2.1, Docker), its web UI (`server/web`) and coding-agent plugin (`server/plugin`).
+- `desktop`: the Relay Hub desktop app for macOS, Windows and Linux (Tauri v2), which runs the hub in-process.
 - `scripts/build_catalog.py`: regenerates `Relay/Health/Catalog.json` and `docs/COVERAGE.md` from the HealthKit SDK headers.
 - [Validation evidence](docs/VALIDATION.md).
 

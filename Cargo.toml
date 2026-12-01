@@ -1,0 +1,14 @@
+# Relay Hub (server/) and the Relay Hub desktop app (desktop/). The iOS app in Relay/ is built with Xcode.
+# One member per line: the server's Dockerfile leaves the desktop app out of the image by deleting its line.
+[workspace]
+resolver = "3"
+members = [
+    "server",
+    "desktop",
+]
+default-members = ["server"]
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "debuginfo"

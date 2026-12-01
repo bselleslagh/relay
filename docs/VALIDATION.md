@@ -21,6 +21,14 @@ All app and test Swift files passed syntax parsing. The Xcode project includes t
 
 The complete iOS build, HealthKit/Keychain upgrade tests and UI tests **have not run for this change**: Xcode is unavailable on this Linux machine. Before releasing, ask me to run those checks in an authorized Mac build location, using the same bundle identifier to test a real upgrade. The existing Mac checkout and deployed Hub were not changed for this app-only work.
 
+## Relay Hub in Rust and the desktop app
+
+Relay Hub was rewritten in Rust (`server/`), and the desktop app (`desktop/`, Tauri v2) embeds it. `cargo test --workspace` passes 162 tests, and `cargo fmt --check` and `cargo clippy -D warnings` are clean. The tests port every behavior the 97 Python tests covered (pairing and its rate limit, sessions, OAuth 2.1 with PKCE and rotating refresh tokens, the device API, uploads, sleep and summaries, nutrition, the write queue and its races, MCP over JSON-RPC, the web UI's headers and sign-in, migrations from schema versions 1, 2 and 3) and add the desktop mode, the stdio MCP server, the Docker health check and real `git clone` and `git clone --depth 1` runs against `/agents.git`.
+
+Parity with the Python hub was checked directly before it was removed: on databases written by either implementation, all fourteen read and queue tools returned identical results from both, stored rows and the schema matched byte for byte, idempotency fingerprints and the plugin repository's commit id are identical, and the Python hub's HTTP, OAuth and MCP responses (status codes, headers, error bodies, tool schemas) were captured and reproduced.
+
+The release binaries were smoke-tested on Linux: `relay-hub serve` (pairing, uploads, MCP tools, cloning the plugin marketplace, `mcp-stdio`), the Docker image (healthy on a read-only root filesystem with all capabilities dropped), and the desktop app on WebKitGTK with a temporary data folder (first-run configuration, the embedded hub, the window signed in through its bootstrap cookie, `relay-desktop mcp-stdio`, clean shutdown). macOS and Windows builds run in the `Rust` workflow.
+
 ## Previous iOS and server verification
 
 The public configuration built without warnings and passed all 35 iOS tests on iPhone 17 Pro Simulator with Xcode 27: 31 unit/integration tests and four UI tests. Tests used the example bundle identifier and did not contact a real server.

@@ -162,7 +162,7 @@ fn normalize_url(text: &str) -> Result<String, String> {
         .map_err(|error| format!("Input should be a valid URL, {error}"))
 }
 
-/// Agents may only return to the computer they run on, without fragments or embedded credentials.
+/// Agents may return to the computer they run on, without fragments or embedded credentials.
 pub fn is_loopback(uri: &str) -> bool {
     let Ok(url) = url::Url::parse(uri) else { return false };
     url.scheme() == "http"
@@ -175,6 +175,27 @@ pub fn is_loopback(uri: &str) -> bool {
             Some(url::Host::Ipv6(address)) => address == std::net::Ipv6Addr::LOCALHOST,
             None => false,
         }
+}
+
+/// Trusted cloud connector callbacks (xAI Grok Bot over Tailscale) that cannot bind a loopback port.
+pub fn is_trusted_cloud_connector(uri: &str) -> bool {
+    let Ok(url) = url::Url::parse(uri) else { return false };
+    url.scheme() == "https"
+        && url.fragment().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && match url.host() {
+            Some(url::Host::Domain(domain)) => {
+                let host = domain.to_ascii_lowercase();
+                host == "grok.com" || host.ends_with(".grok.com") || host == "x.ai" || host.ends_with(".x.ai")
+            }
+            _ => false,
+        }
+}
+
+/// Allowed OAuth redirect URIs: local loopback apps and xAI Grok Bot HTTPS connector callbacks.
+pub fn is_allowed_redirect_uri(uri: &str) -> bool {
+    is_loopback(uri) || is_trusted_cloud_connector(uri)
 }
 
 /// `scheme://host:port` of a redirect, as the approval page shows where the browser returns.
@@ -656,19 +677,20 @@ async fn register_inner(oauth: Arc<OAuth>, headers: &HeaderMap, body: Body) -> R
         );
     }
     // Desktop apps such as Cursor and VS Code register a loopback URI alongside web or custom-scheme fallbacks; keep
-    // only loopback URIs so the client can only ever return to the user's own computer.
-    let loopback: Vec<Value> = list("redirect_uris")
+    // only allowed loopback URIs and trusted xAI Grok Bot HTTPS callbacks.
+    let allowed: Vec<Value> = list("redirect_uris")
         .into_iter()
-        .filter(|uri| is_loopback(uri))
+        .filter(|uri| is_allowed_redirect_uri(uri))
         .map(Value::String)
         .collect();
-    if loopback.is_empty() {
+    if allowed.is_empty() {
         return registration_error(
             "invalid_redirect_uri",
-            "Relay Hub signs in apps on your own computer only: use an http://localhost or http://127.0.0.1 redirect URI.",
+            "Relay Hub signs in local apps (http://localhost or http://127.0.0.1) and xAI Grok Bot \
+             (https://grok.com or https://*.x.ai) only.",
         );
     }
-    metadata.insert("redirect_uris".into(), Value::Array(loopback));
+    metadata.insert("redirect_uris".into(), Value::Array(allowed));
     let Ok(client_id) = secrets::uuid4() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -812,10 +834,10 @@ fn authorize_blocking(oauth: &OAuth, params: &IndexMap<String, String>) -> Respo
             Some(&client),
         );
     }
-    if !is_loopback(&redirect_uri) {
+    if !is_allowed_redirect_uri(&redirect_uri) {
         return error_response(
             "invalid_request",
-            "Only apps on your own computer can sign in.",
+            "Only local apps and xAI Grok Bot can sign in.",
             Some(&client),
         );
     }
@@ -1199,6 +1221,24 @@ mod tests {
         assert!(!is_loopback("http://user:pass@127.0.0.1:43123/cb"));
         assert!(!is_loopback("http://hub.tailnet.ts.net/callback"));
         assert!(!is_loopback("myapp://callback"));
+        assert!(is_trusted_cloud_connector(
+            "https://grok.com/connectors-oauth-exchange-code/"
+        ));
+        assert!(is_trusted_cloud_connector(
+            "https://console.x.ai/connectors-oauth-exchange-code"
+        ));
+        assert!(!is_trusted_cloud_connector("http://grok.com/cb"));
+        assert!(!is_trusted_cloud_connector("https://grok.com/cb#frag"));
+        assert!(!is_trusted_cloud_connector("https://user:pass@grok.com/cb"));
+        assert!(!is_trusted_cloud_connector("https://evil-grok.com/cb"));
+        assert!(!is_trusted_cloud_connector("https://evil.example/cb"));
+        assert!(is_allowed_redirect_uri("http://127.0.0.1:43123/callback"));
+        assert!(is_allowed_redirect_uri(
+            "https://grok.com/connectors-oauth-exchange-code/"
+        ));
+        assert!(!is_allowed_redirect_uri(
+            "https://www.cursor.com/agents/mcp/oauth/callback"
+        ));
         assert!(valid_pkce_verifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"));
         assert!(!valid_pkce_verifier("short"));
         assert!(!valid_pkce_verifier(&"a".repeat(129)));

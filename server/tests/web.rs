@@ -594,6 +594,19 @@ async fn agents_api_builds_mcp_install_links_and_configs_without_exposing_token(
     assert_eq!(info["marketplace_url"], format!("{PUBLIC}/agents.git"));
     assert_eq!(info["token_env"], "RELAY_HUB_MCP_TOKEN");
     let install = &info["install"];
+    assert_eq!(
+        install["claude_code"]["command"],
+        format!("claude mcp add --transport http --scope user relay-hub {mcp_url}")
+    );
+    assert_eq!(
+        install["codex"]["config"],
+        format!("[mcp_servers.relay-hub]\nurl = \"{mcp_url}\"")
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(install["antigravity"]["config"].as_str().unwrap_or_default())?,
+        json!({"mcpServers": {"relay-hub": {"url": mcp_url}}})
+    );
+    assert_eq!(install["grok_bot"]["connectors_url"], "https://grok.com/connectors");
     assert!(
         install["cursor"]["deeplink"].as_str().is_some_and(
             |link| link.starts_with("cursor://anysphere.cursor-deeplink/mcp/install?name=relay-hub&config=")

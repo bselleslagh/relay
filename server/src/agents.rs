@@ -103,12 +103,34 @@ fn shell_quote(text: &str) -> String {
     }
 }
 
+fn normalize_plugin_bytes(path: &str, bytes: &[u8]) -> Vec<u8> {
+    if path.ends_with(".md") || path.ends_with(".json") || path.ends_with(".txt") {
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                i += 1;
+                continue;
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        out
+    } else {
+        bytes.to_vec()
+    }
+}
+
 /// Every file in the marketplace repository, by path.
 pub fn plugin_files(public_url: &str) -> BTreeMap<String, Vec<u8>> {
+    plugin_files_with_version(public_url, crate::VERSION)
+}
+
+fn plugin_files_with_version(public_url: &str, base_version: &str) -> BTreeMap<String, Vec<u8>> {
     let root = format!("plugins/{PLUGIN}");
     let mut content: BTreeMap<String, Vec<u8>> = crate::assets::PLUGIN
         .iter()
-        .map(|(path, bytes)| (format!("{root}/{path}"), bytes.to_vec()))
+        .map(|(path, bytes)| (format!("{root}/{path}"), normalize_plugin_bytes(path, bytes)))
         .collect();
     content.insert(
         format!("{root}/assets/icon.png"),
@@ -125,7 +147,7 @@ pub fn plugin_files(public_url: &str) -> BTreeMap<String, Vec<u8>> {
         hasher.update(data);
     }
     let digest = hex::encode(hasher.finalize());
-    let version = format!("{}+{}", crate::VERSION, &digest[..10]);
+    let version = format!("{base_version}+{}", &digest[..10]);
     let author = json!({"name": "Relay Hub"});
     let homepage = format!("{public_url}/#/hub/agents");
     content.insert(
@@ -583,13 +605,13 @@ mod tests {
 
     #[test]
     fn the_repository_is_identical_to_the_python_hubs() {
-        // The commit the Python hub (dulwich) built for this address from the same files.
+        // The commit the Python hub (dulwich) built for this address from the same files at v0.1.0.
         assert_eq!(
-            Repository::build(&plugin_files(PUBLIC)).head(),
+            Repository::build(&plugin_files_with_version(PUBLIC, "0.1.0")).head(),
             "2885245ef580902d82c9c554dba6aa2d9b0504d8"
         );
         assert_eq!(
-            Repository::build(&plugin_files("http://127.0.0.1:8787")).head(),
+            Repository::build(&plugin_files_with_version("http://127.0.0.1:8787", "0.1.0")).head(),
             "0503bc0478e13c266b21f72776149e515809931e"
         );
     }
@@ -617,7 +639,7 @@ mod tests {
         let claude_manifest = read(&format!("{root}/.claude-plugin/plugin.json"));
         let codex_manifest = read(&format!("{root}/.codex-plugin/plugin.json"));
         assert_eq!(claude_manifest["version"], codex_manifest["version"]);
-        assert_eq!(claude_manifest["version"], "0.1.0+5bc95c8912");
+        assert_eq!(claude_manifest["version"], format!("{}+5bc95c8912", crate::VERSION));
         assert_eq!(codex_manifest["mcpServers"], "./.mcp.json");
         assert_eq!(codex_manifest["skills"], "./skills/");
         let skill = String::from_utf8_lossy(

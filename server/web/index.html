@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#061316">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Relay Hub">
+  <title>Relay Hub</title>
+  <link rel="icon" type="image/png" href="/web/icon.png">
+  <link rel="apple-touch-icon" href="/web/icon.png">
+  <link rel="manifest" href="/web/manifest.webmanifest">
+  <link rel="stylesheet" href="/web/app.css">
+  <script type="module" src="/web/app.js"></script>
+</head>
+<body>
+  <div class="atmosphere" aria-hidden="true"></div>
+  <header class="topbar" id="topbar">
+    <a class="brand" href="#/" aria-label="Relay Hub, today">
+      <canvas class="pixel-mark" data-pixel="heart" width="32" height="32" aria-hidden="true"></canvas>
+      <span>Relay</span>
+    </a>
+    <div class="topbar-actions">
+      <button class="round-button" type="button" id="refresh" aria-label="Refresh" hidden></button>
+      <div class="window-controls" id="window-controls" hidden>
+        <button class="round-button window-button" type="button" id="window-minimize" aria-label="Minimize window" title="Minimize"></button>
+        <button class="round-button window-button window-close" type="button" id="window-close" aria-label="Close window" title="Hide to menu bar"></button>
+      </div>
+    </div>
+  </header>
+  <div class="scroll-shell" id="scroller">
+    <main id="view" tabindex="-1" aria-live="polite">
+      <p class="boot">Loading…</p>
+    </main>
+  </div>
+  <nav class="tabbar" id="tabs" aria-label="Sections" hidden></nav>
+  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+  <noscript><p class="boot">Relay Hub needs JavaScript to show your data.</p></noscript>
+</body>
+</html>

@@ -1,0 +1,221 @@
+# Unified versioning and desktop releases powered by Release Please.
+# - Every merge to `main` runs Release Please to maintain a single Release PR with semver bumps across the iOS app,
+#   Rust server, and Tauri desktop app plus an auto-generated CHANGELOG.md.
+# - Merging the Release PR creates the `vX.Y.Z` tag and GitHub Release, then immediately builds, signs, notarizes, and
+#   attaches the macOS, Windows, and Linux installers + `latest.json` updater manifest to that release.
+# - You can also trigger a desktop release build manually via Actions -> Release -> Run workflow.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0); defaults to v<version.txt>"
+        required: false
+        type: string
+      draft:
+        description: "Create as a draft GitHub Release instead of publishing immediately"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-please:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+      release_id: ${{ steps.release.outputs.id }}
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  prepare:
+    needs: release-please
+    if: ${{ always() && (github.event_name == 'workflow_dispatch' || needs.release-please.outputs.release_created == 'true') }}
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      release_id: ${{ steps.meta.outputs.release_id }}
+      checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
+      draft: ${{ steps.meta.outputs.draft }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        shell: bash
+        run: |
+          if [ "${{ needs.release-please.outputs.release_created }}" = "true" ]; then
+            TAG="${{ needs.release-please.outputs.tag_name }}"
+            VER="${{ needs.release-please.outputs.version }}"
+            RELEASE_ID="${{ needs.release-please.outputs.release_id }}"
+            CHECKOUT_REF="$TAG"
+            DRAFT="false"
+          else
+            if [ -n "${{ inputs.tag }}" ]; then
+              TAG="${{ inputs.tag }}"
+            else
+              VER_FILE=$(tr -d '[:space:]' < version.txt)
+              TAG="v${VER_FILE}"
+            fi
+            VER="${TAG#desktop-v}"
+            VER="${VER#v}"
+            RELEASE_ID=""
+            CHECKOUT_REF="${{ github.sha }}"
+            DRAFT="${{ inputs.draft || 'false' }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
+          echo "checkout_ref=${CHECKOUT_REF}" >> "$GITHUB_OUTPUT"
+          echo "draft=${DRAFT}" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: "--target universal-apple-darwin"
+          - platform: windows-latest
+            args: ""
+          - platform: ubuntu-22.04
+            args: ""
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+
+      - name: Install Linux desktop dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            patchelf \
+            build-essential \
+            pkg-config
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Tauri CLI
+        shell: bash
+        run: npm install -g @tauri-apps/cli@^2
+
+      - name: Sync release version
+        shell: bash
+        run: |
+          if command -v python3 >/dev/null 2>&1 && python3 --version >/dev/null 2>&1; then
+            PY=python3
+          else
+            PY=python
+          fi
+          "$PY" - <<'PY'
+          import re
+          from pathlib import Path
+          version = "${{ needs.prepare.outputs.version }}"
+          for rel in ("server/Cargo.toml", "desktop/Cargo.toml"):
+              path = Path(rel)
+              text = path.read_text()
+              updated, count = re.subn(r'(?m)^version = "[^"]+"', f'version = "{version}"', text, count=1)
+              assert count == 1, f"failed to update version in {rel}"
+              path.write_text(updated)
+          PY
+
+      - name: Prepare Apple notarization key (macOS)
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+        run: |
+          if [ -n "$APPLE_API_KEY_BASE64" ] && [ -n "$APPLE_API_KEY" ]; then
+            KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+            python3 - "$KEY_PATH" <<'PY'
+          import base64, os, sys
+          data = base64.b64decode(os.environ["APPLE_API_KEY_BASE64"])
+          with open(sys.argv[1], "wb") as fh:
+              fh.write(data)
+          PY
+            chmod 600 "$KEY_PATH"
+            echo "APPLE_API_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+          fi
+
+      - name: Attach Relay Hub installers to Release Please release
+        if: needs.prepare.outputs.release_id != ''
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: desktop
+          tauriScript: tauri
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          includeUpdaterJson: true
+          args: ${{ matrix.args }}
+
+      - name: Build and publish Relay Hub installers (manual dispatch)
+        if: needs.prepare.outputs.release_id == ''
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: desktop
+          tauriScript: tauri
+          tagName: ${{ needs.prepare.outputs.tag }}
+          releaseName: "Relay v${{ needs.prepare.outputs.version }}"
+          releaseBody: |
+            Download the Relay Hub desktop installer for your computer below:
+
+            - **macOS (Apple Silicon & Intel):** `Relay.Hub_${{ needs.prepare.outputs.version }}_universal.dmg` — open and drag **Relay Hub** to Applications.
+            - **Windows:** `.msi` or `-setup.exe` installer.
+            - **Linux:** `.AppImage`, `.deb`, or `.rpm` package.
+
+            Installed desktop apps check for future updates automatically from the **Server** tab.
+          releaseDraft: ${{ needs.prepare.outputs.draft == 'true' }}
+          prerelease: false
+          includeUpdaterJson: true
+          args: ${{ matrix.args }}

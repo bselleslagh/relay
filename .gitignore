@@ -1,5 +1,9 @@
 .build/
 DerivedData/
+
+# Rust (Relay Hub and the desktop app)
+/target/
+desktop/gen/
 *.xcuserstate
 xcuserdata/
 .DS_Store

@@ -185,16 +185,17 @@ final class HubTests: XCTestCase {
             XCTAssertEqual(HealthCatalog.metric(nutrient.identifier.rawValue)?.unit, nutrient.unitLabel, "Uploads and writes must agree on units")
         }
         let server = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("server/relay_hub/nutrients.py")
+            .appendingPathComponent("server/src/nutrients.rs")
         guard let source = try? String(contentsOf: server, encoding: .utf8) else { throw XCTSkip("Server source is not readable from this test host") }
-        let pattern = try NSRegularExpression(pattern: #"Nutrient\("(\w+)", "(\w+)", "(\w+)", "[^"]+"(, writable=True)?\)"#)
+        // One `Nutrient::writable(key, identifier, unit, title)` or `Nutrient::read_only(...)` entry per nutrient.
+        let pattern = try NSRegularExpression(pattern: #"Nutrient::(writable|read_only)\(\s*"(\w+)",\s*"(\w+)",\s*"(\w+)",\s*"[^"]+"\s*,?\s*\)"#)
         let rows = pattern.matches(in: source, range: NSRange(source.startIndex..., in: source)).map { match in
             (1...4).map { Range(match.range(at: $0), in: source).map { String(source[$0]) } ?? "" }
         }
-        XCTAssertEqual(rows.map { $0[0] }, NutritionCatalog.nutrients.map(\.key))
-        XCTAssertEqual(rows.map { $0[1] }, NutritionCatalog.nutrients.map(\.identifier.rawValue))
-        XCTAssertEqual(rows.map { $0[2] }, NutritionCatalog.nutrients.map(\.unitLabel))
-        XCTAssertEqual(rows.map { !$0[3].isEmpty }, NutritionCatalog.nutrients.map(\.writable))
+        XCTAssertEqual(rows.map { $0[1] }, NutritionCatalog.nutrients.map(\.key))
+        XCTAssertEqual(rows.map { $0[2] }, NutritionCatalog.nutrients.map(\.identifier.rawValue))
+        XCTAssertEqual(rows.map { $0[3] }, NutritionCatalog.nutrients.map(\.unitLabel))
+        XCTAssertEqual(rows.map { $0[0] == "writable" }, NutritionCatalog.nutrients.map(\.writable))
     }
 }
 

@@ -10,6 +10,8 @@ AI assistant ──MCP──▶ Relay Hub ◀──upload health data / pull and
 - **Reading:** Relay uploads every HealthKit quantity type, sleep stages, mindful sessions, stand hours, heart rate notifications, workouts and food entries. It also sends HealthKit's own daily statistics, which merge overlapping sources such as iPhone and Apple Watch, so totals are not double-counted. Deletions in Apple Health are mirrored.
 - **Writing:** the assistant calls `log_meal`. On its next sync, Relay saves the meal to Apple Health as one food entry, acknowledges it, and uploads it back with the rest of your nutrition.
 
+Relay Hub is a single Rust binary (`relay-hub`) with SQLite, the web UI and the agent plugin built in. Run it with Docker on an always-on machine, as below, or use the **[Relay Hub desktop app](../desktop/README.md)** for macOS, Windows and Linux, which runs the same hub with a menu bar icon and a guided setup for Tailscale, pairing and AI apps.
+
 ## Run it
 
 You need Docker with Compose on an always-on machine in your tailnet.
@@ -23,6 +25,8 @@ docker compose up -d --build
 curl http://127.0.0.1:8787/healthz   # {"status":"ok"}
 ```
 
+Compose builds from the repository root, because the hub is part of the Cargo workspace there; the image itself is a ~50 MB distroless image with only the `relay-hub` binary. Its `HEALTHCHECK` runs `relay-hub healthcheck`, so the image needs no shell, curl or Python.
+
 Compose publishes the port on `127.0.0.1` only. Expose it to your tailnet over HTTPS with Tailscale Serve. Relay only connects over HTTPS, and Serve provides the `*.ts.net` certificate:
 
 ```sh
@@ -32,7 +36,9 @@ tailscale serve status
 
 Your hub address is then `https://<machine>.<tailnet>.ts.net:8443`. Use Serve, not Funnel: the hub is meant for your tailnet only. HTTPS certificates must be enabled for the tailnet.
 
-Data lives in the `relay-hub-data` volume (`/data/relay-hub.sqlite3`). Back it up like any SQLite file, for example `docker compose exec relay-hub python -c "import sqlite3; sqlite3.connect('/data/relay-hub.sqlite3').backup(sqlite3.connect('/data/backup.sqlite3'))"`.
+Data lives in the `relay-hub-data` volume (`/data/relay-hub.sqlite3`). Back it up while the hub runs with `docker compose exec relay-hub relay-hub backup /data/backup.sqlite3`, which writes a consistent copy, then `docker compose cp relay-hub:/data/backup.sqlite3 .` to take it off the volume.
+
+**Upgrading from the Python hub:** pull and run `docker compose up -d --build`. The Rust hub uses the same database schema, the same volume (owned by the same user, 10001), the same settings and the same API, so paired iPhones, web sessions, connected agents and your data carry over untouched.
 
 ### Settings
 
@@ -42,6 +48,8 @@ Data lives in the `relay-hub-data` volume (`/data/relay-hub.sqlite3`). Back it u
 | `RELAY_HUB_TIMEZONE` | `UTC` | IANA zone for "today" and for records without a time zone of their own. |
 | `RELAY_HUB_TAILSCALE_LOGINS` | empty | Optional comma-separated allowlist of Tailscale Serve identities, e.g. `you@github`. When set, every request except `/healthz` must arrive through Serve from one of these users. Serve strips client-supplied copies of the header. Requests from the host itself or from tagged devices are then refused. |
 | `RELAY_HUB_PAIRING_MINUTES` | `10` | Lifetime of a pairing code. |
+| `RELAY_HUB_DATABASE` | `relay-hub.sqlite3` (`/data/relay-hub.sqlite3` in the image) | The SQLite database. |
+| `RELAY_HUB_HOST`, `RELAY_HUB_PORT` | `127.0.0.1`, `8787` (`0.0.0.0` in the image) | Where `relay-hub serve` listens. |
 | `RELAY_HUB_PUBLISH_PORT` | `8787` | Host port bound on `127.0.0.1` by `compose.yaml`. |
 | `RELAY_HUB_PUBLIC_URL` | empty | Your hub address, such as `https://<machine>.<tailnet>.ts.net:8443`. Turns on OAuth sign-in, one-click MCP install links, and the Claude Code and Codex plugin. Without it, MCP clients use the token. |
 
@@ -113,7 +121,7 @@ On **Hub → Connect an AI app**, **Other MCP apps** provides the hub's `/mcp` U
 - **VS Code:** one-click `vscode:mcp/install?...` button or `mcp.json` (`servers` with `"type": "http"` and `url`). The Copilot CLI reads `~/.copilot/mcp-config.json` instead; use the standard block there.
 - **Gemini CLI:** `gemini mcp add --transport http --scope user relay-hub <hub>/mcp` or `~/.gemini/settings.json` (`httpUrl`), then `/mcp auth relay-hub`.
 - **Windsurf:** the file that Cascade's **Open MCP config file** opens (`serverUrl`).
-- **Claude Desktop:** `claude_desktop_config.json` with `npx -y mcp-remote <hub>/mcp` (Node.js 20.18.1 or later) so the connection and loopback OAuth callback stay on your tailnet computer rather than Anthropic's cloud servers.
+- **Claude Desktop:** `claude_desktop_config.json` with `npx -y mcp-remote <hub>/mcp` (Node.js 20.18.1 or later) so the connection and loopback OAuth callback stay on your tailnet computer rather than Anthropic's cloud servers. When Claude Desktop runs on the hub's own computer, no bridge is needed: `relay-hub mcp-stdio` serves MCP over stdin/stdout straight from the database (see below), and the desktop app shows that configuration for its own `relay-desktop mcp-stdio`.
 - **Any other MCP app:** a standard `mcpServers` JSON block (`"type": "http"`, `url`).
 
 ### Any MCP client, with the token
@@ -136,6 +144,20 @@ JSON configuration (Claude Code `.mcp.json` expands `${VAR}` from the environmen
       "type": "http",
       "url": "https://<machine>.<tailnet>.ts.net:8443/mcp",
       "headers": { "Authorization": "Bearer ${RELAY_HUB_MCP_TOKEN}" }
+    }
+  }
+}
+```
+
+On the hub's own computer, Claude Desktop (or any stdio MCP client) can start the hub's MCP server itself, with the same tools and no token or network involved:
+
+```json
+{
+  "mcpServers": {
+    "relay-hub": {
+      "command": "/usr/local/bin/relay-hub",
+      "args": ["mcp-stdio"],
+      "env": { "RELAY_HUB_DATABASE": "/path/to/relay-hub.sqlite3", "RELAY_HUB_TIMEZONE": "Europe/Brussels" }
     }
   }
 }
@@ -247,18 +269,33 @@ Validation and storage:
 - **Delivery latency.** iOS decides when Relay runs in the background. Meals logged while Relay is closed may wait until the next background opportunity or until you open the app.
 - **Not uploaded:** clinical records, medications, ECG waveforms, audiograms, reproductive health and symptoms, state of mind, workout routes and high-frequency workout series.
 
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `relay-hub serve` | Run the MCP endpoint, the device API and the web UI. Needs `RELAY_HUB_MCP_TOKEN`. |
+| `relay-hub pair-device [--name N]` | Create a one-time code to pair the Relay app. |
+| `relay-hub devices [--all]`, `relay-hub revoke-device <id>` | List and revoke paired devices. |
+| `relay-hub web-login [--name N]` | Create a one-time code to sign in a browser to the web UI. |
+| `relay-hub web-sessions [--all]`, `relay-hub revoke-web-session <id>` | List and sign out browsers. |
+| `relay-hub agents [--all]`, `relay-hub revoke-agent <id>` | List and disconnect agents signed in with OAuth. |
+| `relay-hub generate-token` | Print a random token for `RELAY_HUB_MCP_TOKEN`. |
+| `relay-hub backup <file>` | Write a consistent copy of the database while the server runs. |
+| `relay-hub mcp-stdio` | Serve MCP over stdin/stdout for a local client such as Claude Desktop. |
+| `relay-hub healthcheck [--url U]` | Exit 0 when the local server answers `/healthz` (Docker's `HEALTHCHECK`). |
+
 ## Development
 
+The hub is the `relay-hub` crate in the repository's Cargo workspace: a library (`relay_hub`, which the desktop app embeds) and the `relay-hub` binary. You need Rust 1.88 or later; the build needs no other system packages, because SQLite and the IANA time zone database are compiled in.
+
 ```sh
-cd server
-uv sync
-uv run pytest
-uv run ruff check . && uv run ruff format --check .
-RELAY_HUB_MCP_TOKEN=$(openssl rand -hex 32) RELAY_HUB_DATABASE=./dev.sqlite3 uv run relay-hub serve
+cargo test --workspace
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings
+RELAY_HUB_MCP_TOKEN=$(cargo run -q -p relay-hub -- generate-token) RELAY_HUB_DATABASE=./dev.sqlite3 cargo run -p relay-hub -- serve
 ```
 
-The tests use temporary SQLite files, the in-memory FastMCP client and Starlette's test client. They never contact a network service. `RelayTests/HubTests.swift` checks that the app's nutrient catalog matches `relay_hub/nutrients.py`.
+The tests use temporary SQLite files and call the router in-process; a few start the real binary or a real server on a random local port, and one clones the plugin marketplace with `git` (skipped when Git is missing). They never contact a network service. `RelayTests/HubTests.swift` checks that the iPhone app's nutrient catalog matches `server/src/nutrients.rs`.
 
-The web UI lives in `relay_hub/web`: plain HTML, CSS and JavaScript modules with no build step and no external requests. The server reads these files at startup, so restart `relay-hub serve` after editing them. Sign in to a development server with `RELAY_HUB_DATABASE=./dev.sqlite3 uv run relay-hub web-login` and open `http://127.0.0.1:8787`.
+The web UI lives in `server/web`: plain HTML, CSS and JavaScript modules with no build step and no external requests. They are compiled into the binary, so rebuild (`cargo run`) after editing them. Sign in to a development server with `RELAY_HUB_DATABASE=./dev.sqlite3 cargo run -p relay-hub -- web-login` and open `http://127.0.0.1:8787`. `cargo run -p relay-hub --example desktop_preview` serves the dashboard as the desktop app shows it, signed in, with its setup page.
 
-To try agent sign-in and the plugin locally, add `RELAY_HUB_PUBLIC_URL=http://127.0.0.1:8787` when you start the server; plain `http` is accepted for `localhost` and `127.0.0.1` only. The plugin's files live in `relay_hub/plugin` (the skill) and `relay_hub/agents.py` (manifests and the Git repository). Their version follows their content, so agents pick up changes with `claude plugin marketplace update` or `codex plugin marketplace upgrade`.
+To try agent sign-in and the plugin locally, add `RELAY_HUB_PUBLIC_URL=http://127.0.0.1:8787` when you start the server; plain `http` is accepted for `localhost` and `127.0.0.1` only. The plugin's files live in `server/plugin` (the skill) and `server/src/agents.rs` (manifests and the Git repository). Their version follows their content, so agents pick up changes with `claude plugin marketplace update` or `codex plugin marketplace upgrade`.

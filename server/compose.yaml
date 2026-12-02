@@ -2,7 +2,10 @@
 # `tailscale serve` (see README.md). Secrets come from .env, which is not committed.
 services:
   relay-hub:
-    build: .
+    # The Rust workspace lives at the repository root; server/Dockerfile.dockerignore keeps the context small.
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
     image: relay-hub:local
     restart: unless-stopped
     env_file: .env

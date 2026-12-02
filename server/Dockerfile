@@ -1,24 +1,28 @@
 # syntax=docker/dockerfile:1
-FROM python:3.13-slim AS build
-COPY --from=ghcr.io/astral-sh/uv:0.9.21 /uv /bin/uv
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
-WORKDIR /app
-COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --frozen --no-dev --no-install-project
-COPY relay_hub ./relay_hub
-RUN uv sync --frozen --no-dev --no-editable
+# Relay Hub as a small, Python-free image. Built from the repository root (compose.yaml sets the context), so the
+# workspace's Cargo.lock pins every crate. The web UI and the agent plugin are compiled into the binary.
+FROM rust:1-slim-bookworm AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY server ./server
+# Only the hub goes into the image: leave the desktop app out of the workspace.
+RUN sed -i '/"desktop"/d' Cargo.toml
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --package relay-hub --bin relay-hub \
+    && cp target/release/relay-hub /usr/local/bin/relay-hub \
+    && mkdir /empty-data
 
-FROM python:3.13-slim
-RUN useradd --system --uid 10001 --home-dir /app relay && mkdir /data && chown relay /data
-COPY --from=build /app/.venv /app/.venv
-ENV PATH="/app/.venv/bin:$PATH" \
-    PYTHONUNBUFFERED=1 \
-    RELAY_HUB_HOST=0.0.0.0 \
+# glibc and libgcc only: no shell, no package manager.
+FROM gcr.io/distroless/cc-debian12
+COPY --from=build /usr/local/bin/relay-hub /usr/local/bin/relay-hub
+# The same user as the earlier Python image, so existing data volumes stay writable.
+COPY --from=build --chown=10001:10001 /empty-data /data
+ENV RELAY_HUB_HOST=0.0.0.0 \
     RELAY_HUB_DATABASE=/data/relay-hub.sqlite3
-USER relay
-WORKDIR /app
+USER 10001:10001
+WORKDIR /data
 VOLUME /data
 EXPOSE 8787
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/healthz', timeout=4)"]
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["relay-hub", "healthcheck"]
 CMD ["relay-hub", "serve"]

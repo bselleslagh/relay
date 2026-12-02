@@ -1,0 +1,47 @@
+[package]
+name = "relay-hub"
+# The plugin version, the web UI footer and serverInfo report this version.
+version = "0.1.0" # x-release-please-version
+edition = "2024"
+rust-version = "1.88"
+description = "Self-hosted companion for the Relay iPhone app: an MCP endpoint and queue for Apple Health writes, plus a private web UI."
+license = "MIT"
+publish = false
+build = "build.rs"
+
+[lib]
+name = "relay_hub"
+path = "src/lib.rs"
+
+[[bin]]
+name = "relay-hub"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "form", "json", "matched-path"] }
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+flate2 = "1"
+getrandom = "0.3"
+hex = "0.4"
+http-body-util = "0.1"
+indexmap = { version = "2", features = ["serde"] }
+jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
+regex-lite = "0.1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.10"
+sha2 = "0.10"
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util", "io-std"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process"] }

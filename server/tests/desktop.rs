@@ -109,6 +109,29 @@ impl DesktopBackend for Backend {
         self.record("drag".into());
         Ok(())
     }
+    fn mcp_clients(&self) -> Result<Value, String> {
+        self.record("mcp_clients".into());
+        Ok(json!({
+            "clients": [
+                {"id": "claude_code", "name": "Claude Code", "detected": true, "installed": false, "up_to_date": false},
+                {"id": "antigravity", "name": "AntiGravity", "detected": true, "installed": false, "up_to_date": false},
+            ]
+        }))
+    }
+    fn install_mcp_client(&self, client_id: &str, token: Option<&str>) -> Result<Value, String> {
+        self.record(format!(
+            "install:{client_id}:{}",
+            token.map(|t| t.starts_with("rha_")).unwrap_or(false)
+        ));
+        if client_id == "grok_cli" {
+            return Err("simulated write failure".into());
+        }
+        Ok(json!({"id": client_id, "installed": true, "up_to_date": true}))
+    }
+    fn uninstall_mcp_client(&self, client_id: &str) -> Result<Value, String> {
+        self.record(format!("uninstall:{client_id}"));
+        Ok(json!({"id": client_id, "installed": false, "up_to_date": false}))
+    }
 }
 
 fn desktop_hub(env: &Env, backend: Arc<Backend>) -> axum::Router {
@@ -547,5 +570,65 @@ async fn stopped_server_refuses_external_traffic_but_keeps_desktop_controls_open
     control.set_running(true, Some(relay_hub::time::iso_utc(env.store.now())));
     assert_eq!(local.get("/healthz").await.code(), 200);
     assert_eq!(local.get("/web/api/stats").await.json()["running"], true);
+    Ok(())
+}
+
+#[tokio::test]
+async fn desktop_one_click_mcp_install_mints_replaces_and_cleans_up_tokens() -> TestResult {
+    let env = Env::with_public_url(Some(PUBLIC));
+    let backend = Arc::new(Backend::default());
+    let mut window = window(&env, backend.clone()).await;
+
+    let listed = window.get("/web/api/desktop/clients").await;
+    assert_eq!(listed.code(), 200);
+    assert_eq!(listed.json()["clients"].as_array().map(Vec::len), Some(2));
+
+    // Unknown client is refused.
+    assert_eq!(
+        window
+            .post_json("/web/api/desktop/clients/unknown/install", json!({}), &[WEB])
+            .await
+            .code(),
+        400
+    );
+
+    // Installing AntiGravity mints a 1-year+ revocable token.
+    let installed = window
+        .post_json("/web/api/desktop/clients/antigravity/install", json!({}), &[WEB])
+        .await;
+    assert_eq!(installed.code(), 200, "{}", installed.text());
+    assert!(installed.json()["expires_in_days"].as_i64().unwrap_or(0) >= 365);
+    assert_eq!(env.store.list_agent_grants(false)?.len(), 1);
+    assert_eq!(env.store.list_agent_grants(false)?[0].name, "AntiGravity");
+
+    // Re-installing replaces the old token cleanly instead of piling up duplicates.
+    let reinstalled = window
+        .post_json("/web/api/desktop/clients/antigravity/install", json!({}), &[WEB])
+        .await;
+    assert_eq!(reinstalled.code(), 200);
+    assert_eq!(env.store.list_agent_grants(false)?.len(), 1);
+
+    // A failed install cleans up its newly minted token.
+    let failed = window
+        .post_json("/web/api/desktop/clients/grok_cli/install", json!({}), &[WEB])
+        .await;
+    assert_eq!(failed.code(), 400);
+    assert_eq!(env.store.list_agent_grants(false)?.len(), 1);
+
+    // Uninstalling revokes the client's token.
+    let removed = window
+        .post_json("/web/api/desktop/clients/antigravity/uninstall", json!({}), &[WEB])
+        .await;
+    assert_eq!(removed.code(), 200);
+    assert!(env.store.list_agent_grants(false)?.is_empty());
+
+    // Claude Desktop uses local stdio and mints no token.
+    let cd = window
+        .post_json("/web/api/desktop/clients/claude_desktop/install", json!({}), &[WEB])
+        .await;
+    assert_eq!(cd.code(), 200);
+    assert!(env.store.list_agent_grants(false)?.is_empty());
+    assert!(backend.calls().contains(&"install:claude_desktop:false".to_string()));
+    assert!(backend.calls().contains(&"install:antigravity:true".to_string()));
     Ok(())
 }

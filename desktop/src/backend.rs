@@ -10,6 +10,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
+use crate::clients::{self, ClientKind, ClientPaths};
 use crate::config;
 use crate::hub::Desktop;
 use crate::tailscale::{self, Report};
@@ -242,5 +243,28 @@ impl<R: Runtime> DesktopBackend for Backend<R> {
                 .map_err(|error| format!("Could not move the window: {error}"))?;
         }
         Ok(())
+    }
+
+    fn mcp_clients(&self) -> Result<Value, String> {
+        let paths = ClientPaths::discover()?;
+        let mcp_url = format!("{}/mcp", self.public_url());
+        let stdio = self.desktop.stdio_command();
+        Ok(clients::status_all(&paths, &mcp_url, &stdio))
+    }
+
+    fn install_mcp_client(&self, client_id: &str, token: Option<&str>) -> Result<Value, String> {
+        let kind = ClientKind::parse(client_id).ok_or_else(|| format!("Unknown MCP client: {client_id}"))?;
+        let paths = ClientPaths::discover()?;
+        let mcp_url = format!("{}/mcp", self.public_url());
+        let stdio = self.desktop.stdio_command();
+        clients::install(&paths, kind, &mcp_url, &stdio, token)
+    }
+
+    fn uninstall_mcp_client(&self, client_id: &str) -> Result<Value, String> {
+        let kind = ClientKind::parse(client_id).ok_or_else(|| format!("Unknown MCP client: {client_id}"))?;
+        let paths = ClientPaths::discover()?;
+        let mcp_url = format!("{}/mcp", self.public_url());
+        let stdio = self.desktop.stdio_command();
+        clients::uninstall(&paths, kind, &mcp_url, &stdio)
     }
 }

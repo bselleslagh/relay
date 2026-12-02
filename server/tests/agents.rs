@@ -294,7 +294,7 @@ async fn an_approved_agent_reads_data_until_it_is_disconnected() -> TestResult {
             .is_some_and(|token| token.starts_with("rhr_"))
     );
     assert_eq!(tokens["token_type"], "Bearer");
-    assert_eq!(tokens["expires_in"], 3600);
+    assert_eq!(tokens["expires_in"], 366 * 86_400);
     assert_eq!(tokens["scope"], "relay");
     let access = tokens["access_token"].as_str().unwrap_or_default().to_string();
     let refresh = tokens["refresh_token"].as_str().unwrap_or_default().to_string();
@@ -320,7 +320,8 @@ async fn an_approved_agent_reads_data_until_it_is_disconnected() -> TestResult {
         .as_object()
         .map(|object| object.keys().cloned().collect())
         .unwrap_or_default();
-    assert_eq!(keys, ["id", "name", "created_at", "last_used_at"]);
+    assert_eq!(keys, ["id", "name", "kind", "created_at", "last_used_at", "expires_at"]);
+    assert_eq!(agent["kind"], "oauth");
     let revoke_path = format!("/web/api/agents/{}/revoke", agent["id"].as_str().unwrap_or_default());
     assert_eq!(hub.post_json(&revoke_path, json!({}), &[]).await.code(), 403);
     assert_eq!(
@@ -352,7 +353,11 @@ async fn refresh_rotates_both_tokens() -> TestResult {
     let (client_id, tokens) = connect(&mut hub, &env).await;
     let access = tokens["access_token"].as_str().unwrap_or_default().to_string();
     let refresh = tokens["refresh_token"].as_str().unwrap_or_default().to_string();
-    env.clock.advance_minutes(61);
+    // Still valid after a full year without needing to refresh.
+    env.clock.advance_days(365);
+    assert_eq!(call_tool(&mut hub, &access).await.code(), 200);
+    // Past the 366-day access-token lifetime, refresh rotates both tokens.
+    env.clock.advance_days(2);
     assert_eq!(call_tool(&mut hub, &access).await.code(), 401);
     let renewed = hub
         .post_form(
@@ -410,8 +415,8 @@ async fn refresh_rotates_both_tokens() -> TestResult {
         (scope.code(), scope.json()["error"].clone()),
         (400, json!("invalid_scope"))
     );
-    // Unused for 90 days, the agent has to sign in again.
-    env.clock.advance_days(91);
+    // Unused for over 400 days (> 1 year), the agent has to sign in again.
+    env.clock.advance_days(401);
     let later = hub
         .post_form(
             "/token",
@@ -423,6 +428,121 @@ async fn refresh_rotates_both_tokens() -> TestResult {
         )
         .await;
     assert_eq!(later.code(), 401);
+    Ok(())
+}
+
+#[tokio::test]
+async fn grok_bot_oauth_connector_can_register_and_stay_connected_over_a_year() -> TestResult {
+    let (env, mut hub) = hub();
+    sign_in_browser(&mut hub, &env).await;
+    let grok_redirect = "https://grok.com/connectors-oauth-exchange-code/";
+    let client_id = register(&mut hub, grok_redirect, "xAI Grok Bot").await;
+    let (verifier, challenge) = pkce();
+    let resource = format!("{PUBLIC}/mcp");
+    let response = hub
+        .get(&format!(
+            "/authorize?{}",
+            query(&[
+                ("response_type", "code"),
+                ("client_id", &client_id),
+                ("redirect_uri", grok_redirect),
+                ("code_challenge", &challenge),
+                ("code_challenge_method", "S256"),
+                ("state", "grok-state"),
+                ("scope", "relay"),
+                ("resource", &resource),
+            ])
+        ))
+        .await;
+    assert_eq!(response.code(), 302);
+    let request_id = response
+        .header("location")
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let details = hub.get(&format!("/web/api/connect/{request_id}")).await.json();
+    assert_eq!(details["returns_to"], "grok.com");
+    let decided = hub
+        .post_json(
+            &format!("/web/api/connect/{request_id}"),
+            json!({"allow": true}),
+            &[WEB],
+        )
+        .await
+        .json();
+    let redirect = decided["redirect"].as_str().unwrap_or_default();
+    let (base, qs) = redirect.split_once('?').unwrap_or((redirect, ""));
+    assert_eq!(base, grok_redirect);
+    let params: std::collections::BTreeMap<String, String> =
+        url::form_urlencoded::parse(qs.as_bytes()).into_owned().collect();
+    let exchanged = hub
+        .post_form(
+            "/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", params["code"].as_str()),
+                ("redirect_uri", grok_redirect),
+                ("client_id", &client_id),
+                ("code_verifier", &verifier),
+            ],
+        )
+        .await;
+    assert_eq!(exchanged.code(), 200, "{}", exchanged.text());
+    let access = exchanged.json()["access_token"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(call_tool(&mut hub, &access).await.code(), 200);
+    // Remains validated and authenticated after a full year.
+    env.clock.advance_days(365);
+    assert_eq!(call_tool(&mut hub, &access).await.code(), 200);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ui_created_tokens_work_over_a_year_and_slide_on_use() -> TestResult {
+    // Works even when OAuth / RELAY_HUB_PUBLIC_URL is unset.
+    let env = Env::new();
+    let mut hub = env.client(PUBLIC);
+    sign_in_browser(&mut hub, &env).await;
+    assert_eq!(
+        hub.post_json("/web/api/agents/tokens", json!({"name": "AntiGravity"}), &[])
+            .await
+            .code(),
+        403
+    );
+    let created = hub
+        .post_json("/web/api/agents/tokens", json!({"name": "AntiGravity"}), &[WEB])
+        .await;
+    assert_eq!(created.code(), 201, "{}", created.text());
+    let body = created.json();
+    let token = body["token"].as_str().unwrap_or_default().to_string();
+    let id = body["id"].as_str().unwrap_or_default().to_string();
+    assert!(token.starts_with("rha_"));
+    assert!(body["expires_in_days"].as_i64().unwrap_or(0) >= 365);
+    assert_eq!(call_tool(&mut hub, &token).await.code(), 200);
+
+    // Active connections slide forward and stay authenticated well past one year.
+    env.clock.advance_days(300);
+    assert_eq!(call_tool(&mut hub, &token).await.code(), 200);
+    env.clock.advance_days(300);
+    assert_eq!(call_tool(&mut hub, &token).await.code(), 200);
+
+    // Re-sign the browser in after 600 days idle so we can inspect and revoke the still-active agent.
+    sign_in_browser(&mut hub, &env).await;
+    let agents = hub.get("/web/api/agents").await.json();
+    assert_eq!(agents["agents"][0]["name"], "AntiGravity");
+    assert_eq!(agents["agents"][0]["kind"], "token");
+
+    // Revoking immediately cuts off access.
+    assert_eq!(
+        hub.post_json(&format!("/web/api/agents/{id}/revoke"), json!({}), &[WEB])
+            .await
+            .json(),
+        json!({"revoked": true})
+    );
+    assert_eq!(call_tool(&mut hub, &token).await.code(), 401);
     Ok(())
 }
 

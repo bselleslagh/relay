@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::pyjson;
 use crate::secrets::{self, RandomUnavailable, hash_secret, normalize_code};
-use crate::time::{DAY, HOUR, MINUTE, add_seconds, iso_utc};
+use crate::time::{DAY, MINUTE, add_seconds, iso_utc};
 
 pub const SCHEMA_VERSION: i64 = 4;
 
@@ -217,9 +217,11 @@ pub const PAIRING_FAILURE_LIMIT: i64 = 10;
 pub const PAIRING_FAILURE_WINDOW_SECONDS: i64 = 15 * MINUTE;
 /// A browser stays signed in while it is used at least this often.
 pub const WEB_SESSION_IDLE_SECONDS: i64 = 30 * DAY;
-/// Agents get short-lived access tokens and stay connected while they refresh at least this often.
-pub const AGENT_ACCESS_LIFETIME_SECONDS: i64 = HOUR;
-pub const AGENT_IDLE_SECONDS: i64 = 90 * DAY;
+/// Agents stay authenticated for at least a full year without re-signing in, and active connections slide forward.
+pub const AGENT_ACCESS_LIFETIME_SECONDS: i64 = 366 * DAY;
+pub const AGENT_IDLE_SECONDS: i64 = 400 * DAY;
+/// Client ID for revocable long-lived bearer tokens created from the UI (never usable at OAuth `/token`).
+pub const DIRECT_TOKEN_CLIENT_ID: &str = "ui-token";
 /// At most this many queued entries reach the iPhone per pull.
 pub const PULL_LIMIT: i64 = 200;
 
@@ -503,6 +505,15 @@ pub struct AgentTokens {
     pub grant: Grant,
     pub access_token: String,
     pub refresh_token: String,
+}
+
+/// A revocable long-lived bearer token minted directly from the UI or desktop installer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectAgentToken {
+    pub id: String,
+    pub name: String,
+    pub token: String,
+    pub expires_at: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1080,8 +1091,62 @@ impl Store {
         })
     }
 
-    pub fn authenticate_agent(&self, access_token: &str) -> Result<Option<Grant>> {
+    /// Mint a revocable long-lived bearer token (valid for at least a year, sliding on use) for an AI app.
+    pub fn create_direct_agent_token(&self, name: &str) -> Result<DirectAgentToken> {
+        let now = self.now();
+        let grant_id = secrets::uuid4()?;
+        let (access_token, unused_refresh) = Store::agent_tokens()?;
+        let expires_at = iso_utc(add_seconds(now, AGENT_IDLE_SECONDS));
+        let clipped = pyjson::clip(name.trim(), 80);
+        let display_name = if clipped.is_empty() {
+            "MCP client".to_string()
+        } else {
+            clipped
+        };
+        self.write(|transaction| {
+            transaction.execute(
+                "INSERT INTO agent_grants (id, client_id, name, scopes, resource, access_hash, access_expires_at, \
+                 refresh_hash, expires_at, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    grant_id,
+                    DIRECT_TOKEN_CLIENT_ID,
+                    display_name,
+                    "relay",
+                    Option::<&str>::None,
+                    hash_secret(&access_token),
+                    expires_at,
+                    hash_secret(&unused_refresh),
+                    expires_at,
+                    iso_utc(now),
+                    iso_utc(now)
+                ],
+            )?;
+            Ok(())
+        })?;
+        Ok(DirectAgentToken {
+            id: grant_id,
+            name: display_name,
+            token: access_token,
+            expires_at,
+        })
+    }
+
+    /// Revoke superseded UI-minted tokens with the same name after a client's config has been updated.
+    pub fn revoke_other_direct_tokens(&self, name: &str, keep_id: &str) -> Result<usize> {
         let now = iso_utc(self.now());
+        self.write(|transaction| {
+            Ok(transaction.execute(
+                "UPDATE agent_grants SET revoked_at = ? WHERE client_id = ? AND name = ? AND id != ? \
+                 AND revoked_at IS NULL",
+                params![now, DIRECT_TOKEN_CLIENT_ID, name, keep_id],
+            )?)
+        })
+    }
+
+    pub fn authenticate_agent(&self, access_token: &str) -> Result<Option<Grant>> {
+        let now_ts = self.now();
+        let now = iso_utc(now_ts);
+        let next_idle = iso_utc(add_seconds(now_ts, AGENT_IDLE_SECONDS));
         self.write(|transaction| {
             let grant = transaction
                 .query_row(
@@ -1092,10 +1157,17 @@ impl Store {
                 )
                 .optional()?;
             if let Some(grant) = &grant {
-                transaction.execute(
-                    "UPDATE agent_grants SET last_used_at = ? WHERE id = ?",
-                    params![now, grant.id],
-                )?;
+                if grant.client_id == DIRECT_TOKEN_CLIENT_ID {
+                    transaction.execute(
+                        "UPDATE agent_grants SET last_used_at = ?, access_expires_at = ?, expires_at = ? WHERE id = ?",
+                        params![now, next_idle, next_idle, grant.id],
+                    )?;
+                } else {
+                    transaction.execute(
+                        "UPDATE agent_grants SET last_used_at = ?, expires_at = ? WHERE id = ?",
+                        params![now, next_idle, grant.id],
+                    )?;
+                }
             }
             Ok(grant)
         })
@@ -1106,8 +1178,9 @@ impl Store {
         self.read(|connection| {
             connection
                 .query_row(
-                    "SELECT * FROM agent_grants WHERE refresh_hash = ? AND revoked_at IS NULL AND expires_at > ?",
-                    params![hash_secret(refresh_token), now],
+                    "SELECT * FROM agent_grants WHERE refresh_hash = ? AND client_id != ? \
+                     AND revoked_at IS NULL AND expires_at > ?",
+                    params![hash_secret(refresh_token), DIRECT_TOKEN_CLIENT_ID, now],
                     Grant::from_row,
                 )
                 .optional()
@@ -1123,8 +1196,9 @@ impl Store {
         self.write(|transaction| {
             let Some(grant) = transaction
                 .query_row(
-                    "SELECT * FROM agent_grants WHERE refresh_hash = ? AND revoked_at IS NULL AND expires_at > ?",
-                    params![hash_secret(refresh_token), iso_utc(now)],
+                    "SELECT * FROM agent_grants WHERE refresh_hash = ? AND client_id != ? \
+                     AND revoked_at IS NULL AND expires_at > ?",
+                    params![hash_secret(refresh_token), DIRECT_TOKEN_CLIENT_ID, iso_utc(now)],
                     Grant::from_row,
                 )
                 .optional()?

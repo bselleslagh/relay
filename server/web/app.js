@@ -1202,7 +1202,7 @@ async function hubView() {
         rows(row({
           symbol: "link",
           title: "Connect an AI app",
-          sub: connected ? `${connected} connected` : "Claude Code, Codex, Cursor, VS Code and any MCP app",
+          sub: connected ? `${connected} connected` : "Claude, Grok Bot, Codex, AntiGravity and any MCP app",
           href: "#/hub/agents",
         })),
         sectionCaption("Meal queue"),
@@ -1268,27 +1268,290 @@ function step(number, title, ...children) {
     h("div", { class: "step-body" }, h("strong", { text: title }), children));
 }
 
-function agentCard({ name, link, linkCaption, install, signIn }) {
-  return h("section", { class: "card smoked agent", "aria-label": name },
-    h("div", { class: "agent-head" },
-      h("span", { class: "symbol" }, icon("terminal")),
-      h("div", {}, h("h2", { text: name }), h("p", { text: "Adds the relay-hub MCP server and the health skill." }))),
-    h("a", { class: "glass-button compact", href: link }, icon("link"), `Install in ${name}`),
-    h("p", { class: "form-hint", text: linkCaption }),
-    h("ol", { class: "steps" },
-      step(1, "Or install from a terminal", command(install, `the ${name} install command`)),
-      step(2, "Sign in", signIn)));
+function jsonPretty(value) {
+  return JSON.stringify(value, null, 2);
 }
 
-function mcpClientCard(info, requestedClient) {
-  const install = info.install;
+function tokenSetupResult(mcpUrl, kind, created) {
+  const header = `Authorization: Bearer ${created.token}`;
+  const validThrough = dateLabel(created.expires_at);
+  const meta = h("p", {
+    class: "step-note",
+    text: `Active now — stays authenticated through ${validThrough} and renews automatically whenever used. Disconnect anytime under Connected apps.`,
+  });
+  if (kind === "grok_bot") {
+    const prompt = `Add a custom MCP server named relay-hub at ${mcpUrl} with header ${header}`;
+    const toml = `[mcp_servers.relay-hub]\nurl = "${mcpUrl}"\nheaders = { Authorization = "Bearer ${created.token}" }`;
+    return h("div", { class: "stack token-result" },
+      notice("info", `1-year ${created.name} connection ready. Copy it now — the token is only shown once.`),
+      rows(
+        row({ symbol: "globe", title: "MCP server URL", sub: mcpUrl, trailing: copyButton(mcpUrl, "the MCP server URL") }),
+        row({ symbol: "lock", title: "Bearer token", sub: created.token, trailing: copyButton(created.token, "the bearer token") }),
+        row({ symbol: "shield", title: "Authorization header", sub: header, trailing: copyButton(header, "the Authorization header") }),
+      ),
+      h("p", { class: "step-note", text: "Or paste this directly into Grok Bot chat:" }),
+      snippet(prompt, "the Grok Bot chat prompt"),
+      h("p", { class: "step-note" }, "For local Grok CLI (", h("code", { text: "~/.grok/config.toml" }), "):"),
+      snippet(toml, "the Grok CLI configuration"),
+      meta);
+  }
+  if (kind === "claude_code") {
+    const cli = `claude mcp add --transport http --scope user relay-hub ${mcpUrl} --header "${header}"`;
+    const config = jsonPretty({ mcpServers: { "relay-hub": { type: "http", url: mcpUrl, headers: { Authorization: `Bearer ${created.token}` } } } });
+    return h("div", { class: "stack token-result" },
+      notice("info", `1-year ${created.name} setup ready. Copy it now — the token is only shown once.`),
+      command([[cli]], "the Claude Code install command"),
+      h("p", { class: "step-note" }, "Or add to ", h("code", { text: "~/.claude.json" }), ":"),
+      snippet(config, "the Claude Code MCP configuration"),
+      meta);
+  }
+  if (kind === "codex") {
+    const toml = `[mcp_servers.relay-hub]\nurl = "${mcpUrl}"\nhttp_headers = { Authorization = "Bearer ${created.token}" }`;
+    return h("div", { class: "stack token-result" },
+      notice("info", `1-year ${created.name} setup ready. Copy it now — the token is only shown once.`),
+      h("p", { class: "step-note" }, "Add to ", h("code", { text: "~/.codex/config.toml" }), ":"),
+      snippet(toml, "the Codex MCP configuration"),
+      meta);
+  }
+  if (kind === "antigravity") {
+    const config = jsonPretty({ mcpServers: { "relay-hub": { url: mcpUrl, headers: { Authorization: `Bearer ${created.token}` } } } });
+    return h("div", { class: "stack token-result" },
+      notice("info", `1-year ${created.name} setup ready. Copy it now — the token is only shown once.`),
+      h("p", { class: "step-note" }, "Add to ", h("code", { text: "~/.gemini/config/mcp_config.json" }), ":"),
+      snippet(config, "the AntiGravity MCP configuration"),
+      meta);
+  }
+  const config = jsonPretty({ mcpServers: { "relay-hub": { type: "http", url: mcpUrl, headers: { Authorization: `Bearer ${created.token}` } } } });
+  return h("div", { class: "stack token-result" },
+    notice("info", `1-year ${created.name} token ready. Copy it now — the token is only shown once.`),
+    rows(
+      row({ symbol: "globe", title: "MCP server URL", sub: mcpUrl, trailing: copyButton(mcpUrl, "the MCP server URL") }),
+      row({ symbol: "lock", title: "Bearer token", sub: created.token, trailing: copyButton(created.token, "the bearer token") }),
+    ),
+    snippet(config, "the MCP configuration"),
+    meta);
+}
+
+function tokenGenerator(mcpUrl, kind, defaultName, label, onCreated) {
+  const result = h("div", { class: "setup-result", "aria-live": "polite" });
+  const button = h("button", { class: "glass-button compact primary", type: "button" }, icon("shield"), label);
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const created = await request("/web/api/agents/tokens", { name: defaultName });
+      result.replaceChildren(tokenSetupResult(mcpUrl, kind, created));
+      toast(`Created 1-year ${created.name} connection.`);
+      onCreated?.(created);
+    } catch (error) {
+      if (error instanceof SignedOut) return showSignIn();
+      toast(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return { button, result };
+}
+
+function desktopClientsRows(clients, onChanged) {
+  return rows(clients.map((client) => {
+    const badge = client.installed
+      ? (client.up_to_date
+        ? h("span", { class: "status good" }, icon("check"), "Installed")
+        : h("span", { class: "status warning" }, icon("alert"), "Update address"))
+      : (client.detected
+        ? h("span", { class: "status neutral" }, "Detected")
+        : h("span", { class: "status neutral" }, "Ready"));
+    const installBtn = h("button", {
+      class: client.installed && client.up_to_date ? "row-action" : "row-action primary",
+      type: "button",
+    }, client.installed ? (client.up_to_date ? "Reinstall" : "Update") : "Install");
+    installBtn.addEventListener("click", () => desktopAction(installBtn, async () => {
+      const outcome = await desktopApi(`/clients/${encodeURIComponent(client.id)}/install`, {});
+      const expires = outcome.expires_at ? ` Valid through ${dateLabel(outcome.expires_at)} (auto-renews).` : " No expiry.";
+      toast(`Installed in ${client.name}.${expires}`);
+      await onChanged();
+    }));
+    const removeBtn = client.installed
+      ? (() => {
+        const btn = h("button", { class: "row-action", type: "button" }, "Remove");
+        btn.addEventListener("click", () => {
+          if (!window.confirm(`Remove Relay Hub from ${client.name}?`)) return;
+          desktopAction(btn, async () => {
+            await desktopApi(`/clients/${encodeURIComponent(client.id)}/uninstall`, {});
+            toast(`Removed Relay Hub from ${client.name}.`);
+            await onChanged();
+          });
+        });
+        return btn;
+      })()
+      : null;
+    return row({
+      symbol: client.id === "claude_desktop" ? "browser" : "terminal",
+      title: client.name,
+      sub: [client.note, client.config_path],
+      trailing: h("span", { class: "row-trailing" }, badge, installBtn, removeBtn),
+    });
+  }));
+}
+
+function grokBotCard(mcpUrl, signInEnabled, onCreated) {
+  const gen = tokenGenerator(mcpUrl, "grok_bot", "Grok Bot", "Create 1-year Grok Bot connection", onCreated);
+  return h("section", { class: "card smoked agent", "aria-label": "xAI Grok Bot" },
+    h("div", { class: "agent-head" },
+      h("span", { class: "symbol" }, icon("globe")),
+      h("div", {},
+        h("h2", { text: "xAI Grok Bot" }),
+        h("p", { text: "Connect over your private tailnet with a 1-year connection token or OAuth 2.1." }))),
+    h("div", { class: "button-row" },
+      gen.button,
+      linkButton("https://grok.com/connectors", "Open grok.com/connectors", "link")),
+    gen.result,
+    h("ol", { class: "steps" },
+      step(1, "Connect Grok Bot to your tailnet",
+        h("p", { text: "Enable Grok Bot's Tailscale integration so it can reach your private Relay Hub address." })),
+      step(2, "Add Relay Hub as a custom MCP connector",
+        h("p", {}, "In Grok Bot (", h("strong", { text: "Connect apps → Add a custom connector" }), " or ",
+          h("code", { text: "grok.com/connectors" }), "), paste your MCP URL ", h("code", { text: mcpUrl }),
+          signInEnabled
+            ? " and either sign in with OAuth (stays valid 1+ year) or paste the 1-year Bearer token generated above."
+            : " and paste the 1-year Bearer token generated above."))));
+}
+
+function mcpClientCard(info, mcpUrl, requestedClient, onTokenCreated) {
+  const install = info.install || {};
+  const signInEnabled = Boolean(info.sign_in);
+  const marketplace = info.marketplace_url;
+  const claudePlugin = marketplace ? [[`claude plugin install ${info.plugin}`, `--marketplace ${marketplace}`]] : null;
+  const codexPlugin = marketplace ? [["codex plugin marketplace add", marketplace], `codex plugin add ${info.plugin}@${info.marketplace}`] : null;
+  const prompt = (commands, after) => `Install the Relay Hub plugin from my own Relay Hub. Run ${commands.length > 1 ? "these commands" : "this command"}:\n\n${oneLine(commands)}\n\nThen tell me ${after}`;
+
   const clients = [
     {
+      key: "claude",
+      tab: "Claude",
+      name: "Claude (Desktop & Code)",
+      symbol: "terminal",
+      subtitle: "Claude Code via Streamable HTTP (1-year token or OAuth plugin) and Claude Desktop.",
+      build: () => {
+        const gen = tokenGenerator(mcpUrl, "claude_code", "Claude Code", "Generate 1-year Claude Code setup", onTokenCreated);
+        return [
+          h("div", { class: "button-row" },
+            gen.button,
+            claudePlugin
+              ? h("a", {
+                class: "glass-button compact",
+                href: `claude-cli://open?q=${encodeURIComponent(prompt(claudePlugin, "to run /reload-plugins, and then /mcp to sign in to relay-hub."))}`,
+              }, icon("link"), "Install OAuth plugin")
+              : null),
+          gen.result,
+          h("ol", { class: "steps" },
+            step(1, "Claude Code (OAuth 2.1, stays valid 1+ year)",
+              claudePlugin
+                ? command(claudePlugin, "the Claude Code plugin command")
+                : command([[`claude mcp add --transport http --scope user ${info.plugin} ${mcpUrl}`]], "the Claude Code install command"),
+              h("p", {}, "Or click ", h("strong", { text: "Generate 1-year Claude Code setup" }), " above for zero-login bearer auth.")),
+            step(2, "Claude Desktop",
+              h("p", {}, "Open ", h("strong", { text: "Settings → Developer → Edit Config" }),
+                " (", h("code", { text: "~/Library/Application Support/Claude/claude_desktop_config.json" }), " on macOS):"),
+              snippet(
+                install.claude_desktop?.config || jsonPretty({ mcpServers: { [info.plugin]: { command: "npx", args: ["-y", "mcp-remote", mcpUrl] } } }),
+                "the Claude Desktop configuration",
+              ),
+              h("p", {
+                class: "step-note",
+                text: install.claude_desktop?.local
+                  ? "Quit and reopen Claude Desktop. It runs Relay Hub locally with no Node.js and no expiry."
+                  : "Quit and reopen Claude Desktop. mcp-remote signs in locally over your tailnet and stays valid for 1+ year.",
+              }))),
+        ];
+      },
+    },
+    {
+      key: "grok_bot",
+      tab: "Grok Bot",
+      name: "xAI Grok Bot & Grok CLI",
+      symbol: "globe",
+      subtitle: "Custom MCP connector in Grok Bot (Tailscale + OAuth or 1-year token) and ~/.grok/config.toml.",
+      build: () => {
+        const gen = tokenGenerator(mcpUrl, "grok_bot", "Grok Bot", "Generate 1-year Grok Bot connection", onTokenCreated);
+        return [
+          h("div", { class: "button-row" },
+            gen.button,
+            linkButton("https://grok.com/connectors", "Open grok.com/connectors", "link")),
+          gen.result,
+          h("ol", { class: "steps" },
+            step(1, "Grok Bot (Connect apps / grok.com/connectors)",
+              h("p", {}, "Connect Grok Bot to your tailnet, then add a custom MCP connector pointing at ", h("code", { text: mcpUrl }), "."),
+              h("p", {
+                class: "step-note",
+                text: signInEnabled
+                  ? "Supports both OAuth 2.1 (grok.com / console.x.ai callbacks, valid 1+ year) and the 1-year Bearer token above."
+                  : "Use the 1-year Bearer token above as an Authorization header.",
+              })),
+            step(2, "Grok CLI (~/.grok/config.toml)",
+              command([[install.grok_bot?.command || `grok mcp add --transport http ${info.plugin} ${mcpUrl}`]], "the Grok CLI install command"),
+              snippet(install.grok_bot?.config || `[mcp_servers.${info.plugin}]\nurl = "${mcpUrl}"`, "the Grok CLI configuration"))),
+        ];
+      },
+    },
+    {
+      key: "codex",
+      tab: "Codex",
+      name: "Codex",
+      symbol: "terminal",
+      subtitle: "~/.codex/config.toml with 1-year bearer auth or the OAuth plugin.",
+      build: () => {
+        const gen = tokenGenerator(mcpUrl, "codex", "Codex", "Generate 1-year Codex setup", onTokenCreated);
+        return [
+          h("div", { class: "button-row" },
+            gen.button,
+            codexPlugin
+              ? h("a", {
+                class: "glass-button compact",
+                href: `codex://new?prompt=${encodeURIComponent(prompt(codexPlugin, "to run codex mcp login relay-hub to sign in."))}`,
+              }, icon("link"), "Install OAuth plugin")
+              : null),
+          gen.result,
+          h("ol", { class: "steps" },
+            step(1, "Add to ~/.codex/config.toml (recommended — 1+ year)",
+              h("p", {}, "Click ", h("strong", { text: "Generate 1-year Codex setup" }), " above, or add this OAuth entry:"),
+              snippet(install.codex?.config || `[mcp_servers.${info.plugin}]\nurl = "${mcpUrl}"`, "the Codex MCP configuration")),
+            codexPlugin
+              ? step(2, "Or install the OAuth plugin + health skill",
+                command(codexPlugin, "the Codex plugin install command"),
+                command(["codex mcp login relay-hub"], "the Codex sign-in command"))
+              : null),
+        ];
+      },
+    },
+    {
+      key: "antigravity",
+      tab: "AntiGravity",
+      name: "AntiGravity",
+      symbol: "terminal",
+      subtitle: "Global MCP config at ~/.gemini/config/mcp_config.json (Streamable HTTP).",
+      build: () => {
+        const gen = tokenGenerator(mcpUrl, "antigravity", "AntiGravity", "Generate 1-year AntiGravity setup", onTokenCreated);
+        return [
+          h("div", { class: "button-row" }, gen.button),
+          gen.result,
+          h("ol", { class: "steps" },
+            step(1, "Add to ~/.gemini/config/mcp_config.json",
+              h("p", {}, "Click ", h("strong", { text: "Generate 1-year AntiGravity setup" }),
+                " above for a ready-to-paste block with a 1-year token, or use OAuth:"),
+              snippet(install.antigravity?.config || jsonPretty({ mcpServers: { [info.plugin]: { url: mcpUrl } } }), "the AntiGravity MCP configuration")),
+            step(2, "Verify in AntiGravity",
+              h("p", {}, "Open ", h("strong", { text: "Additional Options (…) → MCP Servers" }),
+                " to see ", h("code", { text: info.plugin }), " and its health tools."))),
+        ];
+      },
+    },
+    ...(install.cursor ? [{
       key: "cursor",
       tab: "Cursor",
       name: "Cursor",
       symbol: "terminal",
-      subtitle: "One-click install or ~/.cursor/mcp.json, signed in with OAuth.",
+      subtitle: "One-click install or ~/.cursor/mcp.json, signed in with OAuth (1+ year).",
       link: install.cursor.deeplink,
       linkLabel: "Install in Cursor",
       linkCaption: "Opens Cursor with relay-hub pre-filled. Confirm Install, then click Connect to sign in.",
@@ -1297,16 +1560,15 @@ function mcpClientCard(info, requestedClient) {
           snippet(install.cursor.config, "the Cursor MCP configuration")),
         step(2, "Sign in",
           h("p", {}, "In Cursor Settings → Tools & MCP, click ", h("strong", { text: "Connect" }),
-            " next to ", h("code", { text: info.plugin }), ". Your browser opens this hub to approve it."),
-          h("p", { class: "step-note", text: "If the sign-in never comes back to Cursor, connect it with the token instead, under Clients without OAuth." })),
+            " next to ", h("code", { text: info.plugin }), ". Your browser opens this hub to approve it.")),
       ],
-    },
-    {
+    }] : []),
+    ...(install.vscode ? [{
       key: "vscode",
       tab: "VS Code",
       name: "VS Code",
       symbol: "terminal",
-      subtitle: "One-click install or mcp.json, signed in with OAuth.",
+      subtitle: "One-click install or mcp.json, signed in with OAuth (1+ year).",
       link: install.vscode.deeplink,
       linkLabel: "Install in VS Code",
       linkCaption: "Opens VS Code to review and add the relay-hub MCP server.",
@@ -1316,17 +1578,15 @@ function mcpClientCard(info, requestedClient) {
             " from the Command Palette (or edit ", h("code", { text: ".vscode/mcp.json" }), "):"),
           snippet(install.vscode.config, "the VS Code MCP configuration")),
         step(2, "Sign in",
-          h("p", { text: "Start relay-hub from the MCP servers list. VS Code prompts to sign in and opens this hub in your browser." }),
-          h("p", { class: "step-note" }, "This is VS Code's own MCP configuration. The Copilot CLI reads ",
-            h("code", { text: "~/.copilot/mcp-config.json" }), " instead: use the Any MCP app snippet there.")),
+          h("p", { text: "Start relay-hub from the MCP servers list. VS Code prompts to sign in and opens this hub in your browser." })),
       ],
-    },
-    {
+    }] : []),
+    ...(install.gemini_cli ? [{
       key: "gemini_cli",
       tab: "Gemini CLI",
       name: "Gemini CLI",
       symbol: "terminal",
-      subtitle: "Streamable HTTP via httpUrl, signed in with OAuth.",
+      subtitle: "Streamable HTTP via httpUrl, signed in with OAuth (1+ year).",
       steps: [
         step(1, "Add from a terminal",
           command([[install.gemini_cli.command]], "the Gemini CLI install command"),
@@ -1336,13 +1596,13 @@ function mcpClientCard(info, requestedClient) {
           h("p", {}, "In Gemini CLI, run ", h("code", { text: `/mcp auth ${info.plugin}` }),
             ". Your browser opens this hub to approve it.")),
       ],
-    },
-    {
+    }] : []),
+    ...(install.windsurf ? [{
       key: "windsurf",
       tab: "Windsurf",
       name: "Windsurf",
       symbol: "terminal",
-      subtitle: "Cascade MCP server via serverUrl, signed in with OAuth.",
+      subtitle: "Cascade MCP server via serverUrl, signed in with OAuth (1+ year).",
       steps: [
         step(1, "Add to mcp_config.json",
           h("p", {}, "In Cascade's MCP panel, choose ", h("strong", { text: "Open MCP config file" }),
@@ -1351,42 +1611,28 @@ function mcpClientCard(info, requestedClient) {
         step(2, "Sign in",
           h("p", { text: "Refresh MCP servers in Cascade. Windsurf opens this hub in your browser to approve the connection." })),
       ],
-    },
-    {
-      key: "claude_desktop",
-      tab: "Claude Desktop",
-      name: "Claude Desktop",
-      symbol: "browser",
-      subtitle: install.claude_desktop.local
-        ? "Relay Hub's own MCP server on this computer. No Node.js needed."
-        : "Local bridge over your tailnet using mcp-remote (Node.js 20.18.1 or later).",
-      steps: [
-        step(1, "Add to claude_desktop_config.json",
-          h("p", {}, "Open ", h("strong", { text: "Settings → Developer → Edit Config" }),
-            " (", h("code", { text: "~/Library/Application Support/Claude/claude_desktop_config.json" }), " on macOS):"),
-          snippet(install.claude_desktop.config, "the Claude Desktop configuration")),
-        install.claude_desktop.local
-          ? step(2, "Restart Claude Desktop",
-            h("p", { text: "Quit and reopen Claude Desktop. It starts Relay Hub's MCP server whenever it needs it, so there is nothing to sign in to. Keep Relay Hub running." }))
-          : step(2, "Restart and sign in",
-            h("p", {}, "Quit and reopen Claude Desktop. ", h("code", { text: "mcp-remote" }),
-              " opens this hub in your browser to sign in. Cloud Connectors run on Anthropic's servers and cannot reach a private tailnet.")),
-      ],
-    },
+    }] : []),
     {
       key: "mcp_json",
       tab: "Any MCP app",
       name: "Any other MCP app",
       symbol: "globe",
-      subtitle: "Standard mcpServers JSON for streamable HTTP clients with OAuth 2.1.",
-      steps: [
-        step(1, "Add the MCP server",
-          snippet(install.mcp_json.config, "the mcpServers JSON configuration")),
-        step(2, "Approve in your browser",
-          h("p", {}, "Relay Hub is its own OAuth 2.1 server (dynamic client registration and PKCE, ",
-            h("code", { text: "http://localhost" }), " or ", h("code", { text: "http://127.0.0.1" }),
-            " callbacks). When the app connects, approve it here.")),
-      ],
+      subtitle: "Standard mcpServers JSON for Streamable HTTP with OAuth 2.1 or a 1-year token.",
+      build: () => {
+        const gen = tokenGenerator(mcpUrl, "mcp_json", "MCP client", "Generate 1-year bearer token", onTokenCreated);
+        return [
+          h("div", { class: "button-row" }, gen.button),
+          gen.result,
+          h("ol", { class: "steps" },
+            step(1, "Add the MCP server",
+              snippet(
+                install.mcp_json?.config || jsonPretty({ mcpServers: { [info.plugin]: { type: "http", url: mcpUrl } } }),
+                "the mcpServers JSON configuration",
+              )),
+            step(2, "Approve in your browser or use the token above",
+              h("p", { text: "OAuth 2.1 connections and UI-generated tokens stay authenticated for at least one year and renew automatically on use." }))),
+        ];
+      },
     },
   ];
 
@@ -1397,13 +1643,18 @@ function mcpClientCard(info, requestedClient) {
     for (const button of pills.querySelectorAll("button")) {
       button.setAttribute("aria-pressed", String(button.dataset.client === chosen.key));
     }
+    const body = chosen.build
+      ? chosen.build()
+      : [
+        chosen.link ? h("a", { class: "glass-button compact", href: chosen.link }, icon("link"), chosen.linkLabel) : null,
+        chosen.linkCaption ? h("p", { class: "form-hint", text: chosen.linkCaption }) : null,
+        h("ol", { class: "steps" }, chosen.steps),
+      ];
     panel.replaceChildren(...[
       h("div", { class: "agent-head" },
         h("span", { class: "symbol" }, icon(chosen.symbol)),
         h("div", {}, h("h3", { text: chosen.name }), h("p", { text: chosen.subtitle }))),
-      chosen.link ? h("a", { class: "glass-button compact", href: chosen.link }, icon("link"), chosen.linkLabel) : null,
-      chosen.linkCaption ? h("p", { class: "form-hint", text: chosen.linkCaption }) : null,
-      h("ol", { class: "steps" }, chosen.steps),
+      ...body,
     ].filter(Boolean));
     if (focusButton) pills.querySelector('[aria-pressed="true"]')?.focus();
   };
@@ -1416,54 +1667,58 @@ function mcpClientCard(info, requestedClient) {
     }, client.tab));
   }
   selectClient(requestedClient, false);
-  return h("section", { class: "card smoked agent", "aria-label": "Other MCP apps" }, pills, panel);
+  return h("section", { class: "card smoked agent", "aria-label": "MCP apps" }, pills, panel);
 }
 
-function bearerTokenCard(mcpUrl, tokenEnv) {
-  return h("section", { class: "card smoked agent", "aria-label": "Bearer token for clients without OAuth" },
+function customTokenCard(mcpUrl, onCreated) {
+  const input = h("input", {
+    id: "token-name", name: "name", type: "text", maxlength: 80,
+    placeholder: "e.g. Grok Bot, Claude Code, AntiGravity", autocomplete: "off",
+  });
+  const result = h("div", { class: "setup-result", "aria-live": "polite" });
+  const submit = h("button", { class: "glass-button compact primary", type: "submit" }, icon("plus"), "Create 1-year token");
+  const form = h("form", { class: "token-form" },
+    h("div", { class: "rows" },
+      h("div", { class: "field" }, h("label", { for: "token-name" }, "App name"), input)),
+    h("div", { class: "button-row" }, submit),
+    result);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      const created = await request("/web/api/agents/tokens", { name: input.value.trim() || "MCP client" });
+      input.value = "";
+      result.replaceChildren(tokenSetupResult(mcpUrl, "mcp_json", created));
+      toast(`Created 1-year token for ${created.name}.`);
+      onCreated?.(created);
+    } catch (error) {
+      if (error instanceof SignedOut) return showSignIn();
+      toast(error.message);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  return h("section", { class: "card smoked agent", "aria-label": "Create a 1-year connection token" },
     h("div", { class: "agent-head" },
       h("span", { class: "symbol" }, icon("lock")),
       h("div", {},
-        h("h2", { text: "Clients without OAuth" }),
-        h("p", { text: "Use the static bearer token when an app cannot sign in through your browser." }))),
-    isDesktop()
-      ? h("p", { class: "step-note" }, "Send ", h("code", { text: `Authorization: Bearer <${tokenEnv}>` }),
-        " to ", h("code", { text: mcpUrl }), ". The token is never shown on this page: it is ",
-        h("code", { text: "mcp_token" }), " in ", h("code", { text: "config.json" }),
-        " in Relay Hub's data folder (Hub, Setup, Data folder).")
-      : h("p", { class: "step-note" }, "Send ", h("code", { text: `Authorization: Bearer <${tokenEnv}>` }),
-        " to ", h("code", { text: mcpUrl }), ". The token is never shown on this page: read ",
-        h("code", { text: tokenEnv }), " from ", h("code", { text: "server/.env" }),
-        " (or ", h("code", { text: `${tokenEnv}_FILE` }), ") on your Relay Hub server, or create one during setup with ",
-        h("code", { text: "relay-hub generate-token" }), "."),
-    h("p", { class: "step-note" }, "To keep the token out of a config file, put it in an environment variable. Claude Code reads it as ",
-      h("code", { text: `\${${tokenEnv}}` }), ", Cursor and Windsurf as ", h("code", { text: `\${env:${tokenEnv}}` }),
-      ". In other apps, use their secret or environment-variable setting where they have one rather than writing the token into a file."));
+        h("h2", { text: "Create a 1-year connection token" }),
+        h("p", { text: "Mint a revocable bearer token for any MCP client. Stays valid for 400 days and renews on every use." }))),
+    form);
 }
 
 async function agentsView(params) {
-  const info = await request("/web/api/agents");
+  const desktop = isDesktop();
+  const [info, desktopClients] = await Promise.all([
+    request("/web/api/agents"),
+    desktop ? desktopApi("/clients").catch(() => ({ clients: [] })) : Promise.resolve({ clients: [] }),
+  ]);
   const back = ["#/hub", "Hub"];
-  const intro = "Ask an AI app about your health data and let it log meals over MCP. Apps that sign in with OAuth keep no secret in their config: each one opens this page so you can approve it.";
-  const tokenEnv = info.token_env || "RELAY_HUB_MCP_TOKEN";
-  if (!info.sign_in) {
-    const fallbackUrl = `${location.origin}/mcp`;
-    return page(
-      hero("Connect an AI app", intro, back),
-      notice("warning", "OAuth sign-in and one-click install are off. Set RELAY_HUB_PUBLIC_URL on the server to this hub's address, such as https://hub.your-tailnet.ts.net:8443, and restart Relay Hub."),
-      sectionCaption("MCP server"),
-      rows(row({ symbol: "globe", title: "MCP server URL", sub: fallbackUrl, trailing: copyButton(fallbackUrl, "the MCP server URL") })),
-      bearerTokenCard(fallbackUrl, tokenEnv));
-  }
-  const marketplace = info.marketplace_url;
-  const claude = [[`claude plugin install ${info.plugin}`, `--marketplace ${marketplace}`]];
-  const codex = [["codex plugin marketplace add", marketplace], `codex plugin add ${info.plugin}@${info.marketplace}`];
-  const prompt = (commands, after) => `Install the Relay Hub plugin from my own Relay Hub. Run ${commands.length > 1 ? "these commands" : "this command"}:\n\n${oneLine(commands)}\n\nThen tell me ${after}`;
-  const claudePrompt = prompt(claude, "to run /reload-plugins, and then /mcp to sign in to relay-hub.");
-  const codexPrompt = prompt(codex, "to run codex mcp login relay-hub to sign in.");
+  const mcpUrl = info.mcp_url || `${location.origin}/mcp`;
+  const intro = "Install Relay Hub in Claude, Grok Bot, Codex, AntiGravity or any MCP app. Connections stay authenticated for at least one year and renew automatically on use.";
 
   const disconnect = async (agent) => {
-    if (!window.confirm(`Disconnect ${agent.name}? It loses access at once and has to sign in again.`)) return;
+    if (!window.confirm(`Disconnect ${agent.name}? It loses access at once and has to reconnect.`)) return;
     try {
       await request(`/web/api/agents/${encodeURIComponent(agent.id)}/revoke`, {});
       toast(`${agent.name} is disconnected.`);
@@ -1474,82 +1729,71 @@ async function agentsView(params) {
     }
   };
 
-  const codingAgents = h("div", { class: "split agents" },
-    agentCard({
-      name: "Claude Code",
-      link: `claude-cli://open?q=${encodeURIComponent(claudePrompt)}`,
-      linkCaption: "Opens Claude Code in a new terminal with the install prompt typed in. Read it, then press Enter.",
-      install: claude,
-      signIn: [
-        h("p", {}, "In Claude Code, run ", h("code", { text: "/mcp" }), ", choose ", h("code", { text: "relay-hub" }),
-          " and pick Authenticate. Your browser opens this hub to approve it."),
-      ],
-    }),
-    agentCard({
-      name: "Codex",
-      link: `codex://new?prompt=${encodeURIComponent(codexPrompt)}`,
-      linkCaption: "Opens the Codex app with the install prompt typed in. Read it, then send it.",
-      install: codex,
-      signIn: [
-        command(["codex mcp login relay-hub"], "the Codex sign-in command"),
-        h("p", { text: "Your browser opens this hub to approve it. The Codex app asks you to connect when you install from its Plugins page." }),
-      ],
-    }));
   const mcpUrlRow = rows(row({
     symbol: "globe",
     title: "MCP server URL",
-    sub: `${info.mcp_url} · streamable HTTP with OAuth 2.1`,
-    trailing: copyButton(info.mcp_url, "the MCP server URL"),
+    sub: `${mcpUrl} · Streamable HTTP${info.sign_in ? " (OAuth 2.1 + 1-year bearer tokens)" : " (1-year bearer tokens)"}`,
+    trailing: copyButton(mcpUrl, "the MCP server URL"),
   }));
-  const clientCard = mcpClientCard(info, params?.get("client"));
-  const tokenCard = bearerTokenCard(info.mcp_url, tokenEnv);
+  const clientCard = mcpClientCard(info, mcpUrl, params?.get("client"));
   const connectedList = info.agents.length
     ? rows(info.agents.map((agent) => row({
-      symbol: "terminal",
+      symbol: agent.kind === "token" ? "lock" : "terminal",
       title: agent.name,
-      sub: `Connected ${instant(agent.created_at, timeZone())} · last used ${ago(agent.last_used_at)}`,
+      sub: [
+        `${agent.kind === "token" ? "1-year token" : "OAuth 2.1"} · connected ${instant(agent.created_at, timeZone())} · last used ${ago(agent.last_used_at)}`,
+        agent.expires_at ? `Valid through ${dateLabel(agent.expires_at)} (auto-renews on use)` : null,
+      ],
       trailing: h("button", { class: "row-action", type: "button", onClick: () => disconnect(agent) }, "Disconnect"),
     })))
-    : rows(row({ symbol: "terminal", title: "No app connected yet", sub: "Apps appear here once you approve their sign-in." }));
+    : rows(row({ symbol: "terminal", title: "No app connected yet", sub: "Install an app or generate a 1-year connection to see it here." }));
 
-  if (isDesktop()) {
+  if (desktop) {
+    const localClients = desktopClients.clients || [];
     const switcher = h("div");
     const panel = h("div", { class: "stack" });
     const showSection = (section, chosen) => {
       switcher.replaceChildren(segmented("AI apps section", [
-        ["coding", "Claude & Codex"],
-        ["other", "Other MCP apps"],
-        ["connected", info.agents.length ? `Connected (${info.agents.length})` : "Connected & Token"],
+        ["quick", "Quick install"],
+        ["other", "All MCP apps"],
+        ["connected", info.agents.length ? `Connected (${info.agents.length})` : "Connected"],
       ], section, (next) => showSection(next, true)));
-      const content = section === "coding"
-        ? h("div", { class: "stack section-panel" }, codingAgents)
+      const content = section === "quick"
+        ? h("div", { class: "stack section-panel panel-scroll tall" },
+          sectionCaption("One-click install on this computer"),
+          localClients.length
+            ? desktopClientsRows(localClients, () => render())
+            : notice("info", "No local client installers available."),
+          sectionCaption("Cloud assistant (Tailscale)"),
+          grokBotCard(mcpUrl, info.sign_in))
         : section === "other"
-          ? h("div", { class: "stack section-panel" }, mcpUrlRow, clientCard)
-          : h("div", { class: "stack section-panel" },
+          ? h("div", { class: "stack section-panel panel-scroll tall" }, mcpUrlRow, clientCard)
+          : h("div", { class: "stack section-panel panel-scroll tall" },
             sectionCaption("Connected apps"),
             connectedList,
-            tokenCard);
+            customTokenCard(mcpUrl, () => {}));
       panel.replaceChildren(content);
       if (chosen) switcher.querySelector('[aria-pressed="true"]')?.focus();
     };
-    showSection(params?.get("client") ? "other" : "coding", false);
+    showSection(params?.get("client") ? "other" : "quick", false);
     return page(
-      h("div", { class: "hero-bar" }, hero("Connect an AI app", "Ask your assistant about your health data and log meals over MCP.", back), switcher),
+      h("div", { class: "hero-bar" }, hero("Connect an AI app", "One-click install for Claude, Grok Bot, Codex and AntiGravity — stays authenticated 1+ year.", back), switcher),
       panel,
     );
   }
 
   return page(
     hero("Connect an AI app", intro, back),
-    sectionCaption("Claude Code & Codex"),
-    codingAgents,
-    sectionCaption("Other MCP apps"),
+    !info.sign_in
+      ? notice("info", "1-year bearer tokens work right away. To also enable OAuth 2.1 browser sign-in, set RELAY_HUB_PUBLIC_URL to your hub's HTTPS address and restart Relay Hub.")
+      : null,
     mcpUrlRow,
+    sectionCaption("Install in your AI app"),
     clientCard,
-    tokenCard,
     sectionCaption("Connected apps"),
     connectedList,
-    caption("Only devices on your tailnet can reach this hub, and OAuth sign-ins may only return to localhost on your own computer."),
+    customTokenCard(mcpUrl, () => {}),
+    caption("Only devices on your tailnet can reach this hub. Connections stay authenticated for at least one year and can be disconnected here at any time."),
   );
 }
 
@@ -1588,20 +1832,14 @@ async function connectView(requestId) {
     h("ul", { class: "consent-list" },
       h("li", {}, icon("check"), "Read your health data: activity, sleep, workouts, body measurements and nutrition"),
       h("li", {}, icon("check"), "Log meals, which Relay then saves on your iPhone")),
-    h("p", { class: "consent-detail" }, "It signs in on this computer, at ", h("code", { text: details.returns_to }),
-      ". Only allow it if you just started signing in from your app."),
+    h("p", { class: "consent-detail" }, "After approval, your browser returns to ", h("code", { text: details.returns_to }),
+      ". Only allow it if you just started signing in from your app. Stays connected for at least one year."),
     problem, status, buttons,
     h("p", { class: "consent-detail", text: "You can disconnect it at any time under Hub, Connect an AI app." }));
 }
 
 // Desktop setup: Tailscale, pairing an iPhone, AI apps and settings. Only in the Relay Hub desktop app, whose
 // window is the only one the /web/api/desktop endpoints answer.
-
-const CLAUDE_CONFIG_PATHS = {
-  macos: "~/Library/Application Support/Claude/claude_desktop_config.json",
-  windows: "%APPDATA%\\Claude\\claude_desktop_config.json",
-  linux: "~/.config/Claude/claude_desktop_config.json",
-};
 
 const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -1796,27 +2034,26 @@ function pairStep(overview, tailscale) {
       : null);
 }
 
-function aiStep(overview) {
-  const stdio = overview.app.mcp_stdio || [];
-  const claudeConfig = JSON.stringify({ mcpServers: { "relay-hub": { command: stdio[0], args: stdio.slice(1) } } }, null, 2);
+function aiStep(overview, desktopClients) {
+  const localClients = desktopClients?.clients || [];
+  const installedCount = localClients.filter((client) => client.installed).length;
   const browser = h("div", { class: "setup-result", "aria-live": "polite" });
-  const signIn = actionButton("Sign in your browser", "browser", async () => {
+  const signIn = actionButton("Sign in your browser (for OAuth)", "browser", async () => {
     const result = await desktopApi("/browser-sign-in", {});
     browser.replaceChildren(h("p", { class: "step-note" },
       result.opened ? "Your browser opened your hub and signs in by itself. If it didn't, open " : "Open ",
       h("code", { text: result.url.replace(/#.*$/, "") }), " and enter ", h("strong", { text: result.code }), ". The code works once, for 10 minutes."));
   });
-  return setupCard(3, "Connect AI apps", "Let your assistant read your health data and log meals.", false,
-    rows(row({ symbol: "link", title: "Connect an AI app", sub: "Claude Code, Codex, Cursor, VS Code and any MCP app", href: "#/hub/agents" })),
-    h("ol", { class: "steps" },
-      step(1, "Claude Desktop on this computer",
-        h("p", {}, "Add this to ", h("code", { text: CLAUDE_CONFIG_PATHS[overview.app.platform] || "claude_desktop_config.json" }),
-          ", then restart Claude Desktop. It runs Relay Hub's own MCP server: no Node.js, nothing to sign in to."),
-        snippet(claudeConfig, "the Claude Desktop configuration")),
-      step(2, "Approve agents in your browser",
-        h("p", { text: "When Claude Code, Codex or another app signs in, your browser opens this hub so you can approve it. Sign your browser in once:" }),
-        h("div", { class: "button-row" }, signIn),
-        browser)));
+  return setupCard(3, "Connect AI apps", "Install Relay Hub in Claude, Grok Bot, Codex and AntiGravity with one click — stays authenticated 1+ year.", installedCount > 0,
+    localClients.length ? desktopClientsRows(localClients, () => render()) : null,
+    rows(row({
+      symbol: "globe",
+      title: "xAI Grok Bot & all MCP apps",
+      sub: "Generate a 1-year Grok Bot connection, manage connected apps, or set up Cursor and VS Code",
+      href: "#/hub/agents",
+    })),
+    h("div", { class: "button-row" }, signIn),
+    browser);
 }
 
 function settingsSection(overview) {
@@ -1857,9 +2094,14 @@ async function setupView() {
     return page(hero("Set up", null, back),
       notice("info", "Guided setup is part of the Relay Hub desktop app. On a server, use the relay-hub commands listed under Hub."));
   }
-  const [overview, tailscale] = await Promise.all([desktopApi(""), desktopApi("/tailscale")]);
+  const [overview, tailscale, desktopClients] = await Promise.all([
+    desktopApi(""),
+    desktopApi("/tailscale"),
+    desktopApi("/clients").catch(() => ({ clients: [] })),
+  ]);
   const serveOn = Boolean(tailscale.serve?.active);
   const paired = overview.devices.length > 0;
+  const aiInstalled = (desktopClients.clients || []).some((client) => client.installed);
   const initial = !serveOn ? "tailscale" : !paired ? "pair" : "ai";
   const switcher = h("div");
   const panel = h("div", { class: "stack" });
@@ -1873,13 +2115,14 @@ async function setupView() {
     const buttons = control.querySelectorAll("button");
     if (serveOn) buttons[0]?.classList.add("done");
     if (paired) buttons[1]?.classList.add("done");
+    if (aiInstalled) buttons[2]?.classList.add("done");
     switcher.replaceChildren(control);
     const content = stepName === "tailscale"
       ? tailscaleStep(tailscale)
       : stepName === "pair"
         ? pairStep(overview, tailscale)
         : stepName === "ai"
-          ? aiStep(overview)
+          ? aiStep(overview, desktopClients)
           : h("section", { class: "card smoked setup-card", "aria-label": "Settings" }, ...settingsSection(overview));
     content.classList.add("section-panel");
     panel.replaceChildren(content);

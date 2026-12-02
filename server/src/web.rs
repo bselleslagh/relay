@@ -22,7 +22,8 @@ use sha2::{Digest, Sha256};
 use crate::agents::{MARKETPLACE, PLUGIN, REPOSITORY, TOKEN_ENV, claude_desktop_stdio, mcp_install};
 use crate::app::{AppState, blocking};
 use crate::http::{header, json_response, read_json};
-use crate::store::{Session, StoreError, WEB_SESSION_IDLE_SECONDS};
+use crate::store::{AGENT_IDLE_SECONDS, DIRECT_TOKEN_CLIENT_ID, Session, StoreError, WEB_SESSION_IDLE_SECONDS};
+use crate::time::DAY;
 use crate::tools::{self, ToolError};
 
 /// `__Host-` cookies are only accepted over HTTPS (or localhost), for this exact host and path.
@@ -367,7 +368,14 @@ pub async fn agents(State(state): State<AppState>, headers: HeaderMap) -> Respon
         "install": Value::Null,
         "agents": grants
             .iter()
-            .map(|grant| json!({"id": grant.id, "name": grant.name, "created_at": grant.created_at, "last_used_at": grant.last_used_at}))
+            .map(|grant| json!({
+                "id": grant.id,
+                "name": grant.name,
+                "kind": if grant.client_id == DIRECT_TOKEN_CLIENT_ID { "token" } else { "oauth" },
+                "created_at": grant.created_at,
+                "last_used_at": grant.last_used_at,
+                "expires_at": grant.expires_at,
+            }))
             .collect::<Vec<_>>(),
     });
     // On this computer, Claude Desktop starts the desktop app's own MCP server: no Node.js, no network.
@@ -379,6 +387,41 @@ pub async fn agents(State(state): State<AppState>, headers: HeaderMap) -> Respon
     }
     body["install"] = std::mem::take(&mut install);
     ok(&body)
+}
+
+pub async fn create_agent_token(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Response {
+    if let Err(response) = refuse_cross_site(&headers) {
+        return response;
+    }
+    if let Err(response) = require_viewer(&state, &headers).await {
+        return response;
+    }
+    let body = match read_json(&headers, body).await {
+        Ok(body) => body,
+        Err(message) => return failure(StatusCode::BAD_REQUEST, &message),
+    };
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("MCP client")
+        .to_string();
+    let store = state.store.clone();
+    match blocking(move || store.create_direct_agent_token(&name)).await {
+        Ok(Ok(created)) => no_store(json_response(
+            StatusCode::CREATED,
+            &json!({
+                "id": created.id,
+                "name": created.name,
+                "token": created.token,
+                "expires_at": created.expires_at,
+                "expires_in_days": AGENT_IDLE_SECONDS / DAY,
+            }),
+        )),
+        Ok(Err(problem)) => internal(problem),
+        Err(join) => internal(join),
+    }
 }
 
 pub async fn revoke_agent(State(state): State<AppState>, Path(grant_id): Path<String>, headers: HeaderMap) -> Response {

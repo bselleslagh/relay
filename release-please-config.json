@@ -16,14 +16,6 @@
         {
           "type": "generic",
           "path": "desktop/Cargo.toml"
-        },
-        {
-          "type": "generic",
-          "path": "project.yml"
-        },
-        {
-          "type": "generic",
-          "path": "Relay.xcodeproj/project.pbxproj"
         }
       ]
     }

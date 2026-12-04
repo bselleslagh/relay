@@ -67,6 +67,9 @@ const ICONS = {
     ["circle", { cx: 15.5, cy: 4.4, r: 1.7 }],
     ["path", { d: "M13.8 7.6 10.6 13l3.6 2.6-1.6 5.4M10.6 13 9 16.6H5M13.8 7.6 9.6 8.6 7.6 11M13.8 7.6l2 3.5 3.6 1" }],
   ],
+  dumbbell: [
+    ["path", { d: "M6.5 8.5v7M17.5 8.5v7M4 10v4M20 10v4M6.5 12h11" }],
+  ],
   body: [["circle", { cx: 12, cy: 4.4, r: 1.7 }], ["path", { d: "M7.5 9h9M12 7.6v6.6M10 21l.4-6.8h3.2L14 21" }]],
   sun: [["circle", { cx: 12, cy: 12, r: 3.8 }], ...rays(6.4, 8.6, 8)],
   wave: [["path", { d: "M3 12h4l2-5 3.5 10 2.5-7 1.5 2H21" }]],
@@ -121,6 +124,12 @@ const ICONS = {
   stop: [["rect", { x: 6, y: 6, width: 12, height: 12, rx: 2.5 }]],
   play: [["path", { d: "M7.5 5.8v12.4a1 1 0 0 0 1.5.86l10.2-6.2a1 1 0 0 0 0-1.72L9 4.94a1 1 0 0 0-1.5.86z" }]],
   power: [["path", { d: "M12 3.5v8M7.5 6.2a7.5 7.5 0 1 0 9 0" }]],
+  grid: [
+    ["rect", { x: 4, y: 4, width: 6.5, height: 6.5, rx: 1.8 }],
+    ["rect", { x: 13.5, y: 4, width: 6.5, height: 6.5, rx: 1.8 }],
+    ["rect", { x: 4, y: 13.5, width: 6.5, height: 6.5, rx: 1.8 }],
+    ["rect", { x: 13.5, y: 13.5, width: 6.5, height: 6.5, rx: 1.8 }],
+  ],
 };
 
 export function icon(name, label) {

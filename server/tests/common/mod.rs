@@ -173,6 +173,7 @@ impl Env {
         ToolContext {
             store: self.store.clone(),
             settings: Arc::new(self.settings.clone()),
+            actor: Some("Test agent".into()),
         }
     }
 

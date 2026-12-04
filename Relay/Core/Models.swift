@@ -19,6 +19,32 @@ struct ServerAddress: Hashable, Codable {
     func endpoint(_ path: String) -> URL { url.appendingPathComponent(path) }
 }
 
+/// Parsed `relay://pair?url=<https-hub-url>&code=<XXXX-XXXX>` payload from a Relay Hub QR code or deep link.
+struct PairingInvite: Equatable {
+    let server: ServerAddress
+    let code: String
+
+    init?(raw: String) {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        self.init(url: url)
+    }
+
+    init?(url: URL) {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "relay",
+              components.host?.lowercased() == "pair",
+              let items = components.queryItems,
+              let rawServer = items.first(where: { $0.name == "url" })?.value,
+              let server = try? ServerAddress(rawServer),
+              let rawCode = items.first(where: { $0.name == "code" })?.value
+        else { return nil }
+        let trimmedCode = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedCode.isEmpty else { return nil }
+        self.server = server
+        self.code = trimmedCode
+    }
+}
+
 enum ServerKind: String, Codable, CaseIterable, Identifiable {
     case relayHub, openWearables
     var id: String { rawValue }

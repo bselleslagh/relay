@@ -11,6 +11,9 @@ struct RelayApp: App {
                 .environment(model)
                 .preferredColorScheme(.dark)
                 .tint(RelayTheme.mint)
+                .onOpenURL { url in
+                    model.handleIncomingURL(url)
+                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { model.foreground() }
                     if phase == .background {

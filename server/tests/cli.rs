@@ -58,7 +58,10 @@ fn mcp_stdio_speaks_json_rpc_over_pipes() -> TestResult {
     // One answer per request; none for the notification.
     assert_eq!(lines.len(), 5, "{lines:?}");
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "relay-hub");
-    assert_eq!(lines[1]["result"]["tools"].as_array().map(Vec::len), Some(12));
+    assert_eq!(
+        lines[1]["result"]["tools"].as_array().map(Vec::len),
+        Some(relay_hub::tools::TOOL_NAMES.len())
+    );
     assert_eq!(lines[2]["result"]["structuredContent"]["types"], json!([]));
     assert_eq!(lines[2]["result"]["structuredContent"]["time_zone"], "Europe/Brussels");
     assert_eq!(lines[3]["result"]["structuredContent"]["entry"]["status"], "pending");

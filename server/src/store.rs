@@ -18,7 +18,7 @@ use crate::pyjson;
 use crate::secrets::{self, RandomUnavailable, hash_secret, normalize_code};
 use crate::time::{DAY, HOUR, MINUTE, add_seconds, iso_utc};
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 pub const SCHEMA: &str = "
 CREATE TABLE devices (
@@ -210,6 +210,72 @@ CREATE TABLE uploads (
     device_id TEXT NOT NULL,
     received_at TEXT NOT NULL,
     counts TEXT NOT NULL
+);
+";
+
+/// Agent-created dashboards, typed trackers and published analysis datasets, added in version 5.
+pub const DASHBOARDS_SCHEMA: &str = "
+CREATE INDEX IF NOT EXISTS workouts_by_local_date ON workouts (local_date, activity);
+CREATE TABLE trackers (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT,
+    fields_json TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    archived_at TEXT
+);
+CREATE TABLE tracker_records (
+    id TEXT PRIMARY KEY,
+    tracker_id TEXT NOT NULL,
+    local_date TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    end_date TEXT,
+    values_json TEXT NOT NULL,
+    note TEXT,
+    idempotency_key TEXT UNIQUE,
+    fingerprint TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT
+);
+CREATE INDEX tracker_records_by_tracker_date ON tracker_records (tracker_id, local_date);
+CREATE TABLE dashboards (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    subtitle TEXT,
+    icon TEXT NOT NULL DEFAULT 'wave',
+    position INTEGER NOT NULL DEFAULT 0,
+    spec_version INTEGER NOT NULL DEFAULT 1,
+    revision INTEGER NOT NULL DEFAULT 1,
+    spec_json TEXT NOT NULL,
+    idempotency_key TEXT UNIQUE,
+    fingerprint TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    archived_at TEXT
+);
+CREATE TABLE dashboard_revisions (
+    dashboard_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    spec_json TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (dashboard_id, revision)
+);
+CREATE TABLE dashboard_datasets (
+    dashboard_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    computed_at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (dashboard_id, key)
 );
 ";
 
@@ -678,7 +744,7 @@ impl Store {
     }
 
     /// Run `work` in a `BEGIN IMMEDIATE` transaction; it commits when `work` succeeds.
-    fn write<T>(&self, work: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+    pub(crate) fn write<T>(&self, work: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
         let mut connection = self.connect()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let value = work(&transaction)?;
@@ -715,7 +781,7 @@ impl Store {
         }
         if version == 0 {
             transaction.execute_batch(&format!(
-                "{SCHEMA} {HEALTH_SCHEMA} {WEB_SCHEMA} {AGENT_SCHEMA} PRAGMA user_version = {SCHEMA_VERSION};"
+                "{SCHEMA} {HEALTH_SCHEMA} {WEB_SCHEMA} {AGENT_SCHEMA} {DASHBOARDS_SCHEMA} PRAGMA user_version = {SCHEMA_VERSION};"
             ))?;
             transaction.commit()?;
             return Ok(());
@@ -731,7 +797,10 @@ impl Store {
             transaction.execute_batch(&format!("{WEB_SCHEMA} PRAGMA user_version = 3;"))?;
         }
         if version <= 3 {
-            transaction.execute_batch(&format!("{AGENT_SCHEMA} PRAGMA user_version = {SCHEMA_VERSION};"))?;
+            transaction.execute_batch(&format!("{AGENT_SCHEMA} PRAGMA user_version = 4;"))?;
+        }
+        if version <= 4 {
+            transaction.execute_batch(&format!("{DASHBOARDS_SCHEMA} PRAGMA user_version = {SCHEMA_VERSION};"))?;
         }
         transaction.commit()?;
         Ok(())

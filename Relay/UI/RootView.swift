@@ -7,6 +7,11 @@ struct RootView: View {
             Tab("Sync", systemImage: "arrow.triangle.2.circlepath") {
                 NavigationStack { SyncView() }
             }
+            if model.isHub && model.connected && model.dashboardsSupported {
+                Tab("Dashboards", systemImage: "square.grid.2x2") {
+                    NavigationStack { DashboardsView() }
+                }
+            }
             Tab("Data", systemImage: "externaldrive") {
                 NavigationStack { HealthDataView() }
             }
@@ -20,6 +25,9 @@ struct RootView: View {
                     .foregroundStyle(RelayTheme.muted).padding(.top, 1).allowsHitTesting(false)
                     .accessibilityIdentifier("demo-banner")
             }
+        }
+        .sheet(isPresented: Binding(get: { model.showingConnectionSheet }, set: { model.showingConnectionSheet = $0 })) {
+            RelaySheetContent(sheet: .connection)
         }
     }
 }

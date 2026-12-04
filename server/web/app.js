@@ -8,6 +8,7 @@ import {
   todayIn, instant, ago, sentence, formatBytes, formatUptime,
 } from "./ui.js";
 import { columnChart, rangeChart, tableView, showTooltip, hideTooltip } from "./charts.js";
+import { buildDashboardsPage } from "./dashboards.js";
 import { animateSports, drawHeart } from "./pixel.js";
 
 const view = document.getElementById("view");
@@ -1202,7 +1203,7 @@ async function hubView() {
         rows(row({
           symbol: "link",
           title: "Connect an AI app",
-          sub: connected ? `${connected} connected` : "Claude Code, Codex, Cursor, VS Code and any MCP app",
+          sub: connected ? `${connected} connected · click Link MCP to add another` : "Click Link MCP and paste into any AI app",
           href: "#/hub/agents",
         })),
         sectionCaption("Meal queue"),
@@ -1228,7 +1229,7 @@ async function copyText(text, what) {
   try {
     await navigator.clipboard.writeText(text);
     toast(`Copied ${what}.`);
-    return;
+    return true;
   } catch {
     // The desktop app's window may not get clipboard access on http://127.0.0.1; the app copies instead.
   }
@@ -1236,12 +1237,13 @@ async function copyText(text, what) {
     try {
       await desktopApi("/copy", { text });
       toast(`Copied ${what}.`);
-      return;
+      return true;
     } catch {
       // Fall through to the hint.
     }
   }
   toast("This browser didn't allow copying. Select the text instead.");
+  return false;
 }
 
 function copyButton(text, what) {
@@ -1268,21 +1270,47 @@ function step(number, title, ...children) {
     h("div", { class: "step-body" }, h("strong", { text: title }), children));
 }
 
-function agentCard({ name, link, linkCaption, install, signIn }) {
-  return h("section", { class: "card smoked agent", "aria-label": name },
-    h("div", { class: "agent-head" },
-      h("span", { class: "symbol" }, icon("terminal")),
-      h("div", {}, h("h2", { text: name }), h("p", { text: "Adds the relay-hub MCP server and the health skill." }))),
-    h("a", { class: "glass-button compact", href: link }, icon("link"), `Install in ${name}`),
-    h("p", { class: "form-hint", text: linkCaption }),
-    h("ol", { class: "steps" },
-      step(1, "Or install from a terminal", command(install, `the ${name} install command`)),
-      step(2, "Sign in", signIn)));
-}
-
 function mcpClientCard(info, requestedClient) {
   const install = info.install;
+  const marketplace = info.marketplace_url;
+  const claude = [[`claude plugin install ${info.plugin}`, `--marketplace ${marketplace}`]];
+  const codex = [["codex plugin marketplace add", marketplace], `codex plugin add ${info.plugin}@${info.marketplace}`];
+  const prompt = (commands, after) => `Install the Relay Hub plugin from my own Relay Hub. Run ${commands.length > 1 ? "these commands" : "this command"}:\n\n${oneLine(commands)}\n\nThen tell me ${after}`;
+  const claudePrompt = prompt(claude, "to run /reload-plugins, and then /mcp to sign in to relay-hub.");
+  const codexPrompt = prompt(codex, "to run codex mcp login relay-hub to sign in.");
   const clients = [
+    {
+      key: "claude_code",
+      tab: "Claude Code",
+      name: "Claude Code",
+      symbol: "terminal",
+      subtitle: "Installs the relay-hub MCP server plus the health & dashboards skills.",
+      link: `claude-cli://open?q=${encodeURIComponent(claudePrompt)}`,
+      linkLabel: "Install in Claude Code",
+      steps: [
+        step(1, "Or install from a terminal",
+          command(claude, "the Claude Code install command")),
+        step(2, "Sign in",
+          h("p", {}, "Run ", h("code", { text: "/mcp" }), ", choose ", h("code", { text: info.plugin }),
+            ", and pick Authenticate. Relay Hub pops up automatically so you can click Allow.")),
+      ],
+    },
+    {
+      key: "codex",
+      tab: "Codex",
+      name: "Codex",
+      symbol: "terminal",
+      subtitle: "Installs the relay-hub MCP server plus the health & dashboards skills.",
+      link: `codex://new?prompt=${encodeURIComponent(codexPrompt)}`,
+      linkLabel: "Install in Codex",
+      steps: [
+        step(1, "Or install from a terminal",
+          command(codex, "the Codex install command")),
+        step(2, "Sign in",
+          command(["codex mcp login relay-hub"], "the Codex sign-in command"),
+          h("p", { text: "Relay Hub pops up automatically so you can click Allow." })),
+      ],
+    },
     {
       key: "cursor",
       tab: "Cursor",
@@ -1398,12 +1426,11 @@ function mcpClientCard(info, requestedClient) {
       button.setAttribute("aria-pressed", String(button.dataset.client === chosen.key));
     }
     panel.replaceChildren(...[
-      h("div", { class: "agent-head" },
+      h("div", { class: "agent-head manual-head" },
         h("span", { class: "symbol" }, icon(chosen.symbol)),
-        h("div", {}, h("h3", { text: chosen.name }), h("p", { text: chosen.subtitle }))),
-      chosen.link ? h("a", { class: "glass-button compact", href: chosen.link }, icon("link"), chosen.linkLabel) : null,
-      chosen.linkCaption ? h("p", { class: "form-hint", text: chosen.linkCaption }) : null,
-      h("ol", { class: "steps" }, chosen.steps),
+        h("div", { class: "agent-head-copy" }, h("h3", { text: chosen.name }), h("p", { text: chosen.subtitle })),
+        chosen.link ? h("a", { class: "glass-button compact primary manual-cta", href: chosen.link }, icon("link"), chosen.linkLabel) : null),
+      h("ol", { class: "steps manual-steps" }, chosen.steps),
     ].filter(Boolean));
     if (focusButton) pills.querySelector('[aria-pressed="true"]')?.focus();
   };
@@ -1416,7 +1443,7 @@ function mcpClientCard(info, requestedClient) {
     }, client.tab));
   }
   selectClient(requestedClient, false);
-  return h("section", { class: "card smoked agent", "aria-label": "Other MCP apps" }, pills, panel);
+  return h("section", { class: "card smoked agent manual-card", "aria-label": "Manual MCP setup" }, pills, panel);
 }
 
 function bearerTokenCard(mcpUrl, tokenEnv) {
@@ -1441,6 +1468,102 @@ function bearerTokenCard(mcpUrl, tokenEnv) {
       ". In other apps, use their secret or environment-variable setting where they have one rather than writing the token into a file."));
 }
 
+function buildLinkMcpMarkdown({ mcpUrl, marketplaceUrl, stdio }) {
+  const details = [
+    "- **Server name:** `relay-hub`",
+    `- **MCP URL (Streamable HTTP, OAuth 2.1):** \`${mcpUrl}\``,
+  ];
+  if (marketplaceUrl) {
+    details.push(`- **Plugin & skills Git repo:** \`${marketplaceUrl}\` (contains \`plugins/relay-hub/skills/health/SKILL.md\` and \`plugins/relay-hub/skills/dashboards/SKILL.md\`)`);
+  }
+  if (Array.isArray(stdio) && stdio.length > 0) {
+    const [cmd, ...args] = stdio;
+    details.push(`- **Local stdio fallback** (only if your app does not support HTTP/OAuth MCP servers): \`${JSON.stringify({ command: cmd, args })}\``);
+  }
+  const steps = [
+    "1. **Add the `relay-hub` MCP server** using the native method for your AI app/harness:",
+    `   - Prefer adding \`relay-hub\` as a **Streamable HTTP** MCP server at \`${mcpUrl}\` with **OAuth 2.1** (no API key or bearer token needed).`,
+    marketplaceUrl
+      ? `   - **Claude Code:** run \`claude plugin install relay-hub --marketplace ${marketplaceUrl}\`, then tell me to run \`/reload-plugins\` and \`/mcp\` to approve.`
+      : null,
+    marketplaceUrl
+      ? `   - **Codex:** run \`codex plugin marketplace add ${marketplaceUrl}\` and \`codex plugin add relay-hub@relay-hub\`, then run \`codex mcp login relay-hub\`.`
+      : null,
+    "   - **Cursor / VS Code / Windsurf / Gemini CLI / OpenCode / Grokbot / other MCP apps:** register `relay-hub` with the MCP URL above (or use the local stdio command only if HTTP/OAuth is unsupported).",
+    marketplaceUrl
+      ? `2. **Install the Relay skills** (if your harness supports skills and didn't already get them from the plugin): clone \`${marketplaceUrl}\` and install \`health/SKILL.md\` and \`dashboards/SKILL.md\`.`
+      : null,
+    "3. **Sign in & verify:** Start OAuth sign-in if needed — Relay Hub will pop up on my computer so I just click **Allow**. Once connected, call `get_sync_status` to confirm it works and let me know we're ready!",
+  ].filter(Boolean);
+
+  return [
+    "Connect my personal **Relay Hub** MCP server to this AI app (and install the Relay skills if supported) so you can read my health data, log meals, and build custom dashboards.",
+    "",
+    "## Relay Hub details",
+    ...details,
+    "",
+    "## What to do",
+    ...steps,
+  ].join("\n");
+}
+
+function linkMcpPanel({ mcpUrl, marketplaceUrl, stdio, heading = "Connect any AI app in one paste", subtitle = "Click Link MCP, then paste into Claude, Codex, Cursor, ChatGPT, Grokbot, or any AI assistant. It handles its own setup and skills." }) {
+  const markdown = buildLinkMcpMarkdown({ mcpUrl, marketplaceUrl, stdio });
+  const label = h("span", { text: "Link MCP" });
+  const iconBox = h("span", { class: "link-mcp-icon" }, icon("link"));
+  let resetTimer = null;
+  const button = h("button", { class: "glass-button primary link-mcp-button", type: "button" }, iconBox, label);
+  button.addEventListener("click", async () => {
+    const copied = await copyText(markdown, "MCP instructions — paste into any AI app");
+    if (!copied) return;
+    iconBox.replaceChildren(icon("check"));
+    label.textContent = "Copied — paste into any AI app";
+    button.classList.add("copied");
+    clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => {
+      if (!button.isConnected) return;
+      iconBox.replaceChildren(icon("link"));
+      label.textContent = "Link MCP";
+      button.classList.remove("copied");
+    }, 2600);
+  });
+
+  const steps = h("div", { class: "link-mcp-steps" },
+    h("div", { class: "link-mcp-step" },
+      h("span", { class: "step-number", "aria-hidden": "true", text: "1" }),
+      h("div", {}, h("strong", { text: "Click Link MCP" }), h("p", { text: "Copies a ready-made setup prompt." }))),
+    h("div", { class: "link-mcp-step" },
+      h("span", { class: "step-number", "aria-hidden": "true", text: "2" }),
+      h("div", {}, h("strong", { text: "Paste into any AI app" }), h("p", { text: "Your agent configures MCP & skills itself." }))),
+    h("div", { class: "link-mcp-step" },
+      h("span", { class: "step-number", "aria-hidden": "true", text: "3" }),
+      h("div", {}, h("strong", { text: "Click Allow" }), h("p", { text: "Relay Hub pops up to approve access." }))));
+
+  const preview = h("details", { class: "mcp-preview" },
+    h("summary", { text: "Preview copied instructions" }),
+    h("pre", { text: markdown }));
+
+  return h("div", { class: "link-mcp-hero" },
+    heading ? h("div", { class: "link-mcp-copy" }, h("h2", { text: heading }), h("p", { text: subtitle })) : null,
+    h("div", { class: "link-mcp-cta" },
+      button,
+      h("code", { class: "pairing-url", text: mcpUrl })),
+    steps,
+    preview);
+}
+
+function localStdioFromInstall(install) {
+  if (!install?.claude_desktop?.local || !install.claude_desktop.config) return null;
+  try {
+    const parsed = JSON.parse(install.claude_desktop.config);
+    const server = parsed?.mcpServers?.["relay-hub"];
+    if (server?.command) return [server.command, ...(Array.isArray(server.args) ? server.args : [])];
+  } catch {
+    // Ignore malformed preview data.
+  }
+  return null;
+}
+
 async function agentsView(params) {
   const info = await request("/web/api/agents");
   const back = ["#/hub", "Hub"];
@@ -1456,12 +1579,6 @@ async function agentsView(params) {
       bearerTokenCard(fallbackUrl, tokenEnv));
   }
   const marketplace = info.marketplace_url;
-  const claude = [[`claude plugin install ${info.plugin}`, `--marketplace ${marketplace}`]];
-  const codex = [["codex plugin marketplace add", marketplace], `codex plugin add ${info.plugin}@${info.marketplace}`];
-  const prompt = (commands, after) => `Install the Relay Hub plugin from my own Relay Hub. Run ${commands.length > 1 ? "these commands" : "this command"}:\n\n${oneLine(commands)}\n\nThen tell me ${after}`;
-  const claudePrompt = prompt(claude, "to run /reload-plugins, and then /mcp to sign in to relay-hub.");
-  const codexPrompt = prompt(codex, "to run codex mcp login relay-hub to sign in.");
-
   const disconnect = async (agent) => {
     if (!window.confirm(`Disconnect ${agent.name}? It loses access at once and has to sign in again.`)) return;
     try {
@@ -1474,27 +1591,6 @@ async function agentsView(params) {
     }
   };
 
-  const codingAgents = h("div", { class: "split agents" },
-    agentCard({
-      name: "Claude Code",
-      link: `claude-cli://open?q=${encodeURIComponent(claudePrompt)}`,
-      linkCaption: "Opens Claude Code in a new terminal with the install prompt typed in. Read it, then press Enter.",
-      install: claude,
-      signIn: [
-        h("p", {}, "In Claude Code, run ", h("code", { text: "/mcp" }), ", choose ", h("code", { text: "relay-hub" }),
-          " and pick Authenticate. Your browser opens this hub to approve it."),
-      ],
-    }),
-    agentCard({
-      name: "Codex",
-      link: `codex://new?prompt=${encodeURIComponent(codexPrompt)}`,
-      linkCaption: "Opens the Codex app with the install prompt typed in. Read it, then send it.",
-      install: codex,
-      signIn: [
-        command(["codex mcp login relay-hub"], "the Codex sign-in command"),
-        h("p", { text: "Your browser opens this hub to approve it. The Codex app asks you to connect when you install from its Plugins page." }),
-      ],
-    }));
   const mcpUrlRow = rows(row({
     symbol: "globe",
     title: "MCP server URL",
@@ -1512,43 +1608,45 @@ async function agentsView(params) {
     })))
     : rows(row({ symbol: "terminal", title: "No app connected yet", sub: "Apps appear here once you approve their sign-in." }));
 
+  const stdio = localStdioFromInstall(info.install);
+  const linkCard = h("section", { class: "card smoked link-mcp-card", "aria-label": "Link MCP" },
+    linkMcpPanel({ mcpUrl: info.mcp_url, marketplaceUrl: marketplace, stdio }));
+
   if (isDesktop()) {
     const switcher = h("div");
     const panel = h("div", { class: "stack" });
     const showSection = (section, chosen) => {
       switcher.replaceChildren(segmented("AI apps section", [
-        ["coding", "Claude & Codex"],
-        ["other", "Other MCP apps"],
-        ["connected", info.agents.length ? `Connected (${info.agents.length})` : "Connected & Token"],
+        ["link", "Link MCP"],
+        ["connected", info.agents.length ? `Connected (${info.agents.length})` : "Connected"],
+        ["manual", "Manual setup"],
       ], section, (next) => showSection(next, true)));
-      const content = section === "coding"
-        ? h("div", { class: "stack section-panel" }, codingAgents)
-        : section === "other"
-          ? h("div", { class: "stack section-panel" }, mcpUrlRow, clientCard)
-          : h("div", { class: "stack section-panel" },
+      const content = section === "link"
+        ? h("div", { class: "stack section-panel" }, linkCard)
+        : section === "connected"
+          ? h("div", { class: "stack section-panel" },
             sectionCaption("Connected apps"),
             connectedList,
-            tokenCard);
+            tokenCard)
+          : h("div", { class: "stack section-panel manual-panel" }, mcpUrlRow, clientCard);
       panel.replaceChildren(content);
       if (chosen) switcher.querySelector('[aria-pressed="true"]')?.focus();
     };
-    showSection(params?.get("client") ? "other" : "coding", false);
+    showSection(params?.get("client") ? "manual" : "link", false);
     return page(
-      h("div", { class: "hero-bar" }, hero("Connect an AI app", "Ask your assistant about your health data and log meals over MCP.", back), switcher),
+      h("div", { class: "hero-bar" }, hero("Connect an AI app", "Paste one prompt into any assistant to connect Relay Hub.", back), switcher),
       panel,
     );
   }
 
   return page(
     hero("Connect an AI app", intro, back),
-    sectionCaption("Claude Code & Codex"),
-    codingAgents,
-    sectionCaption("Other MCP apps"),
-    mcpUrlRow,
-    clientCard,
-    tokenCard,
+    linkCard,
     sectionCaption("Connected apps"),
     connectedList,
+    h("details", { class: "mcp-preview manual-disclosure" },
+      h("summary", { text: "Manual per-app setup & bearer token" }),
+      h("div", { class: "stack" }, mcpUrlRow, clientCard, tokenCard)),
     caption("Only devices on your tailnet can reach this hub, and OAuth sign-ins may only return to localhost on your own computer."),
   );
 }
@@ -1567,11 +1665,20 @@ async function connectView(requestId) {
   const decide = async (allow) => {
     for (const button of buttons.querySelectorAll("button")) button.disabled = true;
     try {
-      const { redirect } = await request(`/web/api/connect/${encodeURIComponent(requestId)}`, { allow });
-      status.textContent = allow ? `Approved. Returning you to ${details.name}…` : "Denied. Returning you to the app…";
+      const { redirect, handed_off: handedOff } = await request(`/web/api/connect/${encodeURIComponent(requestId)}`, { allow });
+      status.textContent = allow
+        ? (handedOff ? `Approved! Completing sign-in for ${details.name}…` : `Approved. Returning you to ${details.name}…`)
+        : "Denied. Returning you to the app…";
       status.hidden = false;
-      // Back to the agent's own sign-in page on this computer, which finishes the sign-in.
-      location.replace(redirect);
+      if (handedOff) {
+        setTimeout(() => navigate("#/hub/agents", true), 1200);
+      } else {
+        // Back to the agent's own sign-in page on this computer, which finishes the sign-in.
+        location.replace(redirect);
+        if (isDesktop()) {
+          setTimeout(() => navigate("#/hub/agents", true), 1400);
+        }
+      }
     } catch (error) {
       if (error instanceof SignedOut) return showSignIn();
       problem.textContent = error.message;
@@ -1588,8 +1695,10 @@ async function connectView(requestId) {
     h("ul", { class: "consent-list" },
       h("li", {}, icon("check"), "Read your health data: activity, sleep, workouts, body measurements and nutrition"),
       h("li", {}, icon("check"), "Log meals, which Relay then saves on your iPhone")),
-    h("p", { class: "consent-detail" }, "It signs in on this computer, at ", h("code", { text: details.returns_to }),
-      ". Only allow it if you just started signing in from your app."),
+    details.remote
+      ? notice("warning", `Remote HTTPS callback: sign-in returns to ${details.returns_to}. Only allow this if you recognize this app and just started connecting it.`)
+      : h("p", { class: "consent-detail" }, "It signs in on this computer, at ", h("code", { text: details.returns_to }),
+        ". Only allow it if you just started signing in from your app."),
     problem, status, buttons,
     h("p", { class: "consent-detail", text: "You can disconnect it at any time under Hub, Connect an AI app." }));
 }
@@ -1730,33 +1839,98 @@ function tailscaleStep(tailscale) {
     result);
 }
 
+function qrSvg(qr) {
+  if (!qr || !qr.size || !qr.path) return null;
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${qr.size} ${qr.size}`);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "iPhone pairing QR code");
+  svg.setAttribute("shape-rendering", "crispEdges");
+  const bg = document.createElementNS(ns, "rect");
+  bg.setAttribute("width", String(qr.size));
+  bg.setAttribute("height", String(qr.size));
+  bg.setAttribute("fill", "#ffffff");
+  const modules = document.createElementNS(ns, "path");
+  modules.setAttribute("d", qr.path);
+  modules.setAttribute("fill", "#081517");
+  svg.append(bg, modules);
+  return svg;
+}
+
+function qrPlaceholderSvg() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 48 48");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2.2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  for (const d of [
+    "M8 16V10a2 2 0 0 1 2-2h6",
+    "M32 8h6a2 2 0 0 1 2 2v6",
+    "M40 32v6a2 2 0 0 1-2 2h-6",
+    "M16 40h-6a2 2 0 0 1-2-2v-6",
+    "M16 16h6v6h-6z",
+    "M26 16h6v6h-6z",
+    "M16 26h6v6h-6z",
+    "M28 28h4v4h-4z",
+  ]) {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    svg.append(p);
+  }
+  return svg;
+}
+
 function showPairingCode(box, created) {
   const expires = Date.now() + created.expires_in * 1000;
   const code = h("strong", { class: "pairing-code", text: created.code });
-  const countdown = h("p", { class: "form-hint" });
+  const countdown = h("p", { class: "pairing-meta" });
+  const isHttps = typeof created.hub_url === "string" && created.hub_url.startsWith("https://");
+  const qr = qrSvg(created.qr);
+  const qrFrame = qr ? h("div", { class: "pairing-qr" }, qr) : null;
+  const urlLine = created.hub_url ? h("code", { class: "pairing-url", text: created.hub_url }) : null;
+  const warning = !isHttps
+    ? h("p", {
+      class: "pairing-warn",
+      text: "Turn on Tailscale Serve in step 1 so this QR includes your tailnet HTTPS address.",
+    })
+    : null;
+  const card = h("div", { class: "pairing-card" }, qrFrame, code, urlLine, warning, countdown);
   let timer = null;
   const tick = () => {
     if (!countdown.isConnected) return clearInterval(timer);
     const left = Math.max(0, Math.round((expires - Date.now()) / 1000));
     countdown.textContent = left
-      ? `Works once, for the next ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}.`
+      ? `Scan with iPhone Camera or Relay · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left`
       : "This code expired. Generate a new one.";
     if (!left) {
       code.classList.add("expired");
+      card.classList.add("expired");
       clearInterval(timer);
     }
     return undefined;
   };
-  box.replaceChildren(code, countdown);
+  box.classList.add("has-code");
+  box.replaceChildren(card);
   timer = setInterval(tick, 1000);
   tick();
 }
 
 function pairStep(overview, tailscale) {
   const hubUrl = tailscale.serve?.url || overview.hub.public_url;
-  const codeBox = h("div", { class: "pairing", "aria-live": "polite" });
+  const codeBox = h("div", { class: "pairing pair-panel", "aria-live": "polite" },
+    h("div", { class: "pairing-empty" },
+      qrPlaceholderSvg(),
+      h("strong", { text: "Ready to scan" }),
+      h("p", { text: "Generate a one-time QR code with your Tailscale URL and pairing code." })));
   const generate = actionButton("Generate pairing code", "plus", async () => {
     showPairingCode(codeBox, await desktopApi("/pairing-code", {}));
+    const label = generate.querySelector("span");
+    if (label) label.textContent = "Generate new code";
   }, true);
   const revoke = (device) => {
     const button = h("button", { class: "row-action", type: "button" }, "Unpair");
@@ -1773,16 +1947,19 @@ function pairStep(overview, tailscale) {
   const devices = overview.devices;
   return setupCard(2, "Pair your iPhone", "One code, once. Relay keeps your iPhone and this hub in sync from then on.", devices.length > 0,
     tailscale.serve?.active ? null : notice("warning", "Relay connects over HTTPS through Tailscale. Turn on Tailscale Serve in step 1 first."),
-    h("ol", { class: "steps" },
-      step(1, "Get Relay and Tailscale on your iPhone",
-        h("p", { text: "Install the Relay app, and the Tailscale app signed in to the same tailnet as this computer." })),
-      step(2, "Connect your Relay Hub",
-        h("p", {}, "In Relay, tap ", h("strong", { text: "Connect your Relay Hub" }), " and enter this address and a pairing code:"),
-        snippet(hubUrl, "the hub address")),
-      step(3, "Choose Health access",
-        h("p", { text: "Allow the health data you want to keep here. Relay uploads it and keeps it up to date." }))),
-    h("div", { class: "button-row" }, generate),
-    codeBox,
+    h("div", { class: "pair-layout" },
+      h("div", { class: "pair-guide" },
+        h("ol", { class: "steps pair-steps" },
+          step(1, "Get Relay and Tailscale on your iPhone",
+            h("p", { text: "Install both apps and sign in to the same tailnet as this computer." })),
+          step(2, "Scan the QR code to connect",
+            h("p", { text: "Point your iPhone Camera or Relay’s scanner at the QR code. Your Tailscale address and code connect automatically." })),
+          step(3, "Choose Health access",
+            h("p", { text: "Allow the health data you want Relay to upload and keep in sync." }))),
+        h("div", { class: "pair-actions" },
+          h("div", { class: "button-row" }, generate),
+          snippet(hubUrl, "the hub address"))),
+      codeBox),
     devices.length
       ? [
         notice("info", "Relay Hub is built for one active iPhone at a time. Unpair the current iPhone before pairing a replacement so logged meals aren't saved twice."),
@@ -1796,27 +1973,19 @@ function pairStep(overview, tailscale) {
       : null);
 }
 
-function aiStep(overview) {
+function aiStep(overview, tailscale) {
+  const hubUrl = (tailscale?.serve?.url || overview.hub.public_url || overview.hub.local_url).replace(/\/$/, "");
+  const mcpUrl = `${hubUrl}/mcp`;
+  const marketplaceUrl = `${hubUrl}/agents.git`;
   const stdio = overview.app.mcp_stdio || [];
-  const claudeConfig = JSON.stringify({ mcpServers: { "relay-hub": { command: stdio[0], args: stdio.slice(1) } } }, null, 2);
-  const browser = h("div", { class: "setup-result", "aria-live": "polite" });
-  const signIn = actionButton("Sign in your browser", "browser", async () => {
-    const result = await desktopApi("/browser-sign-in", {});
-    browser.replaceChildren(h("p", { class: "step-note" },
-      result.opened ? "Your browser opened your hub and signs in by itself. If it didn't, open " : "Open ",
-      h("code", { text: result.url.replace(/#.*$/, "") }), " and enter ", h("strong", { text: result.code }), ". The code works once, for 10 minutes."));
-  });
-  return setupCard(3, "Connect AI apps", "Let your assistant read your health data and log meals.", false,
-    rows(row({ symbol: "link", title: "Connect an AI app", sub: "Claude Code, Codex, Cursor, VS Code and any MCP app", href: "#/hub/agents" })),
-    h("ol", { class: "steps" },
-      step(1, "Claude Desktop on this computer",
-        h("p", {}, "Add this to ", h("code", { text: CLAUDE_CONFIG_PATHS[overview.app.platform] || "claude_desktop_config.json" }),
-          ", then restart Claude Desktop. It runs Relay Hub's own MCP server: no Node.js, nothing to sign in to."),
-        snippet(claudeConfig, "the Claude Desktop configuration")),
-      step(2, "Approve agents in your browser",
-        h("p", { text: "When Claude Code, Codex or another app signs in, your browser opens this hub so you can approve it. Sign your browser in once:" }),
-        h("div", { class: "button-row" }, signIn),
-        browser)));
+  return setupCard(3, "Connect AI apps", "Copy one prompt and paste it into any AI assistant — no config files to edit.", false,
+    linkMcpPanel({ mcpUrl, marketplaceUrl, stdio, heading: null, subtitle: null }),
+    rows(row({
+      symbol: "link",
+      title: "Connected apps & manual setup",
+      sub: "View approved assistants, disconnect apps, or copy per-app configs",
+      href: "#/hub/agents",
+    })));
 }
 
 function settingsSection(overview) {
@@ -1879,7 +2048,7 @@ async function setupView() {
       : stepName === "pair"
         ? pairStep(overview, tailscale)
         : stepName === "ai"
-          ? aiStep(overview)
+          ? aiStep(overview, tailscale)
           : h("section", { class: "card smoked setup-card", "aria-label": "Settings" }, ...settingsSection(overview));
     content.classList.add("section-panel");
     panel.replaceChildren(content);
@@ -1927,8 +2096,9 @@ function showSignIn(message, linkCode) {
     h("p", { text: "Your health data, on your own server. Enter a one-time sign-in code to open it in this browser." }),
     h("label", { for: "code", class: "section-caption" }, "Sign-in code"),
     input, problem, submit,
-    h("p", { id: "code-help" }, "On your server, run ",
-      h("code", { text: "docker compose exec relay-hub relay-hub web-login" }),
+    h("p", { id: "code-help" },
+      "In the Relay Hub app, open ", h("strong", { text: "Hub → Setup → 3. AI apps → Sign in your browser" }),
+      ". On a Docker server, run ", h("code", { text: "docker compose exec relay-hub relay-hub web-login" }),
       ". A code works once, for 10 minutes."));
   const signIn = async () => {
     submit.disabled = true;
@@ -1957,10 +2127,69 @@ function showSignIn(message, linkCode) {
   }
 }
 
+async function desktopHandoffView(handoffId) {
+  tabs.hidden = true;
+  refreshButton.hidden = true;
+  hideTooltip();
+  const title = h("h1", { text: "Approve in Relay Hub" });
+  const lead = h("p", { text: "Relay Hub opened on your computer so you can approve this connection without entering a code." });
+  const status = h("p", { class: "consent-status", role: "status", text: "Waiting for your approval in the Relay Hub app…" });
+  const focus = h("button", { class: "glass-button wide primary", type: "button" }, icon("shield"), "Bring Relay Hub to front");
+  focus.addEventListener("click", async () => {
+    focus.disabled = true;
+    try {
+      await request(`/web/api/oauth-handoff/${encodeURIComponent(handoffId)}/focus`, {});
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      focus.disabled = false;
+    }
+  });
+  const card = h("div", { class: "card smoked consent" }, pixel("heart"), title, lead, status, focus);
+  view.classList.remove("loading");
+  view.replaceChildren(h("div", { class: "signin" }, card));
+  mount(view);
+  let active = true;
+  const poll = async () => {
+    if (!active || !card.isConnected) return;
+    try {
+      const result = await request(`/web/api/oauth-handoff/${encodeURIComponent(handoffId)}`);
+      if (result.status === "done" && result.redirect) {
+        active = false;
+        status.textContent = "Approved! Returning you to your app…";
+        location.replace(result.redirect);
+        return;
+      }
+      if (result.name) {
+        title.textContent = `Approve ${result.name} in Relay Hub`;
+        lead.replaceChildren(
+          "Continue in the Relay Hub window that just opened to approve ",
+          h("strong", { text: result.name }),
+          ". This page will finish automatically.",
+        );
+      }
+    } catch (error) {
+      active = false;
+      title.textContent = "Sign-in expired";
+      lead.textContent = error.message;
+      status.hidden = true;
+      focus.hidden = true;
+      return;
+    }
+    setTimeout(poll, 400);
+  };
+  poll();
+}
+
 // Navigation
+
+async function dashboardsView(activeId) {
+  return buildDashboardsPage({ tool, activeId, navigate });
+}
 
 const TABS = [
   ["today", "#/", "Today", "heart"],
+  ["dashboards", "#/dashboards", "Dashboards", "grid"],
   ["data", "#/data", "Data", "drive"],
   ["meals", "#/meals", "Meals", "fork"],
   ["server", "#/server", "Server", "server"],
@@ -1968,6 +2197,8 @@ const TABS = [
 ];
 const ROUTES = [
   [/^\/$/, todayView, "today"],
+  [/^\/dashboards$/, () => dashboardsView(null), "dashboards"],
+  [/^\/dashboards\/([^/]+)$/, (id) => dashboardsView(id), "dashboards"],
   [/^\/data$/, dataView, "data"],
   [/^\/data\/group\/([a-z_]+)$/, groupView, "data"],
   [/^\/data\/type\/([a-z0-9_]+)$/, typeView, "data"],
@@ -2001,7 +2232,17 @@ function mount(root) {
 }
 
 function routeDepth(path) {
-  if (path === "/" || path === "/data" || path === "/meals" || path === "/server" || path === "/hub") return 0;
+  if (
+    path === "/" ||
+    path === "/dashboards" ||
+    path.startsWith("/dashboards/") ||
+    path === "/data" ||
+    path === "/meals" ||
+    path === "/server" ||
+    path === "/hub"
+  ) {
+    return 0;
+  }
   if (path.startsWith("/data/type/")) return 2;
   return 1;
 }
@@ -2134,6 +2375,9 @@ async function start() {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && state.session && Date.now() - state.renderedAt > 60_000) refresh();
   });
+  // Desktop OAuth handoff (#/approve/<handoff_id>): browser waits while the user clicks Allow in Relay Hub.
+  const handoff = location.hash.match(/^#\/approve\/([A-Za-z0-9_-]{16,80})$/);
+  if (handoff) return desktopHandoffView(handoff[1]);
   // A sign-in link from the desktop app (#/signin/<code>): sign in with it, then show the AI app page.
   const link = location.hash.match(/^#\/signin\/([A-Za-z0-9-]{8,9})$/);
   if (link) history.replaceState(null, "", "#/hub/agents");

@@ -6,8 +6,42 @@ struct ConnectionView: View {
     @State private var address = ""
     @State private var code = ""
     @State private var confirmDisconnect = false
+    @State private var showScanner = false
+    @State private var scannedNotice: String?
+
+    private func applyInvite(_ invite: PairingInvite) {
+        if model.connected {
+            scannedNotice = "Disconnect this iPhone first to pair with \(invite.server.url.absoluteString)."
+            return
+        }
+        model.selectServerKind(.relayHub)
+        address = invite.server.url.absoluteString
+        code = invite.code
+        scannedNotice = "Connecting to \(invite.server.url.absoluteString)…"
+        Task {
+            await model.pair(address: invite.server.url.absoluteString, code: invite.code)
+            if model.connected {
+                code = ""
+            }
+            scannedNotice = nil
+        }
+    }
+
+    private func consumePendingInvite() {
+        guard let invite = model.pendingPairingInvite else { return }
+        model.pendingPairingInvite = nil
+        applyInvite(invite)
+    }
+
     var body: some View {
         Form {
+            if let scannedNotice {
+                Section {
+                    Label(scannedNotice, systemImage: "qrcode.viewfinder")
+                        .font(.subheadline)
+                        .foregroundStyle(model.connected ? .orange : RelayTheme.mint)
+                }
+            }
             if model.connected {
                 Section {
                     Label("Your \(model.serverTitle) is connected", systemImage: "checkmark.circle").foregroundStyle(RelayTheme.mint)
@@ -39,6 +73,19 @@ struct ConnectionView: View {
                          : "Use the invitation code from your Open Wearables user page. This connection uploads health records; meal logging is available with Relay Hub.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                if model.isHub {
+                    Section {
+                        Button {
+                            showScanner = true
+                        } label: {
+                            Label("Scan QR code", systemImage: "qrcode.viewfinder")
+                        }
+                        .disabled(model.pairing || model.isDemo)
+                        .accessibilityIdentifier("scan-qr-button")
+                    } footer: {
+                        Text("Point your camera at the QR code in Relay Hub → Setup → Pair iPhone, or enter the address and code manually below.")
+                    }
+                }
                 Section("\(model.serverTitle) address") {
                     TextField(model.isHub ? "https://hub.your-tailnet.ts.net:8443" : "https://wearables.example.com", text: $address).textContentType(.URL).keyboardType(.URL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("server-address")
@@ -55,7 +102,13 @@ struct ConnectionView: View {
                 }
                 Section {
                     Button {
-                        Task { await model.pair(address: address, code: code); if model.connected { code = "" } }
+                        Task {
+                            await model.pair(address: address, code: code)
+                            if model.connected {
+                                code = ""
+                                scannedNotice = nil
+                            }
+                        }
                     } label: {
                         HStack { Text(model.pairing ? "Connecting…" : "Connect securely"); Spacer(); if model.pairing { ProgressView() } }
                     }.disabled(model.pairing || code.isEmpty).accessibilityIdentifier("pair-button")
@@ -64,8 +117,20 @@ struct ConnectionView: View {
             if let error = model.errorMessage { Section { Text(error).foregroundStyle(.orange).font(.subheadline) } }
         }
         .navigationTitle("Connection").navigationBarTitleDisplayMode(.inline)
-        .onAppear { address = model.serverText }
-        .onChange(of: model.serverKind) { _, _ in code = "" }
+        .onAppear {
+            address = model.serverText
+            consumePendingInvite()
+        }
+        .onChange(of: model.pendingPairingInvite) { _, _ in consumePendingInvite() }
+        .onChange(of: model.serverKind) { _, _ in
+            code = ""
+            scannedNotice = nil
+        }
+        .sheet(isPresented: $showScanner) {
+            QRScannerSheet { invite in
+                applyInvite(invite)
+            }
+        }
         .confirmationDialog("Disconnect this iPhone?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
             Button("Disconnect", role: .destructive) { Task { await model.disconnectLocally(); dismiss() } }
         } message: { Text("Uploads stop. Your server keeps its records.") }

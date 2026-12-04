@@ -236,6 +236,10 @@ fn signed_in(state: &AppState, viewer: &Viewer) -> Value {
     body
 }
 
+pub(crate) async fn has_viewer(state: &AppState, headers: &HeaderMap) -> bool {
+    viewer(state, headers).await.ok().flatten().is_some()
+}
+
 pub async fn current_session(State(state): State<AppState>, headers: HeaderMap) -> Response {
     match viewer(&state, &headers).await {
         Err(response) => response,
@@ -318,9 +322,10 @@ pub async fn call_tool(
     if let Err(response) = refuse_cross_site(&headers) {
         return response;
     }
-    if let Err(response) = require_viewer(&state, &headers).await {
-        return response;
-    }
+    let viewer = match require_viewer(&state, &headers).await {
+        Ok(viewer) => viewer,
+        Err(response) => return response,
+    };
     if !tools::TOOL_NAMES.contains(&tool.as_str()) {
         return failure(StatusCode::NOT_FOUND, "Unknown tool.");
     }
@@ -329,7 +334,11 @@ pub async fn call_tool(
         Ok(_) => return failure(StatusCode::BAD_REQUEST, "Expected a JSON object"),
         Err(message) => return failure(StatusCode::BAD_REQUEST, &message),
     };
-    let context = state.tools.clone();
+    let actor = match &viewer {
+        Viewer::Desktop => "Desktop app".to_string(),
+        Viewer::Browser { session, .. } => format!("Web ({})", session.name),
+    };
+    let context = state.tools.with_actor(actor);
     let name = tool.clone();
     match blocking(move || tools::call(&context, &name, &arguments)).await {
         Ok(Ok(result)) => ok(&result),
@@ -435,16 +444,17 @@ pub async fn connect_decision(
     let Some(allow) = body.get("allow").and_then(Value::as_bool) else {
         return failure(StatusCode::BAD_REQUEST, "Choose allow or deny.");
     };
-    let redirect = match state.oauth.clone() {
+    let decision = match state.oauth.clone() {
         Some(oauth) => match blocking(move || oauth.decide(&request_id, allow)).await {
-            Ok(Ok(redirect)) => redirect,
+            Ok(Ok(decision)) => decision,
             Ok(Err(problem)) => return internal(problem),
             Err(join) => return internal(join),
         },
         None => None,
     };
-    match redirect {
-        Some(redirect) => ok(&json!({"redirect": redirect})),
+    match decision {
+        Some(decision) if decision.handed_off => ok(&json!({"redirect": decision.redirect, "handed_off": true})),
+        Some(decision) => ok(&json!({"redirect": decision.redirect})),
         None => failure(StatusCode::NOT_FOUND, EXPIRED),
     }
 }

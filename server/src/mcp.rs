@@ -36,6 +36,13 @@ the whole portion. Confirm uncertain portions with the user instead of guessing.
 time with its UTC offset. After a timeout or error, call list_recent before logging again, or reuse the same
 idempotency_key, so nothing is logged twice. To correct an entry, cancel_entry it and log a new one. Entries Relay has
 not yet saved and uploaded are listed in get_nutrition_totals as not_in_totals_yet.
+
+Dashboards and custom trackers: you can build custom, modular dashboards that render natively in both the Relay Desktop
+app and the Relay iPhone app. Call get_dashboard_capabilities and list_data_types first, draft a declarative spec,
+always validate it with preview_dashboard, then commit with save_dashboard or patch_dashboard. For non-HealthKit data
+(lifting sets, training plans, race goals, daily habits), define a typed tracker with save_tracker and log rows with
+write_tracker_records. Use publish_dashboard_data to push AI coaching briefs or higher-order analyses (correlations,
+cohort levers) to dashboard widgets.
 ";
 
 /// A JSON-RPC message, classified.

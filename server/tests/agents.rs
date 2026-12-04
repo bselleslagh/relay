@@ -202,9 +202,10 @@ async fn the_hub_advertises_itself_as_the_authorization_server() -> TestResult {
 async fn only_apps_on_the_users_own_computer_can_register() -> TestResult {
     let (_env, mut hub) = hub();
     for redirect in [
-        "https://evil.example/callback",
         "http://hub.tailnet.ts.net/callback",
         "myapp://callback",
+        "https://connector.example/cb#frag",
+        "https://user:pass@connector.example/cb",
     ] {
         let response = hub
             .post_json(
@@ -219,7 +220,24 @@ async fn only_apps_on_the_users_own_computer_can_register() -> TestResult {
     for redirect in ["http://localhost:5555/callback", "http://[::1]:5555/cb", REDIRECT] {
         register(&mut hub, redirect, "Claude Code (relay-hub)").await;
     }
-    // Desktop apps that advertise web or scheme fallbacks alongside loopback keep only loopback redirects.
+    // Remote HTTPS connectors (with no loopback option) are allowed and clearly flagged as remote at approval time.
+    let remote_redirect = "https://grokbot.example/oauth/callback";
+    let remote = hub
+        .post_json(
+            "/register",
+            json!({
+                "redirect_uris": [remote_redirect],
+                "client_name": "Grokbot",
+                "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+            }),
+            &[],
+        )
+        .await;
+    assert_eq!(remote.code(), 201);
+    assert_eq!(remote.json()["redirect_uris"], json!([remote_redirect]));
+    // Desktop apps that advertise web or scheme fallbacks alongside loopback still keep only loopback redirects.
     let mixed = hub
         .post_json(
             "/register",

@@ -85,6 +85,11 @@ pub trait DesktopBackend: Send + Sync + 'static {
     fn start_dragging(&self) -> Result<(), String> {
         Ok(())
     }
+    /// Show and focus the desktop window on a specific hash page (such as `#/connect/<id>`).
+    fn open_page(&self, page: &str) -> Result<(), String> {
+        let _ = page;
+        Err("Desktop window is not available.".into())
+    }
 }
 
 /// How the hub knows its own desktop window.
@@ -317,9 +322,10 @@ pub async fn enable_serve(State(state): State<AppState>, headers: HeaderMap, bod
 }
 
 pub async fn pairing_code(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Response {
-    if let Err(response) = desktop_viewer(&state, &headers, true).await {
-        return response;
-    }
+    let backend = match desktop_viewer(&state, &headers, true).await {
+        Ok(backend) => backend,
+        Err(response) => return response,
+    };
     let body = read_json(&headers, body).await.unwrap_or(Value::Null);
     let name = body
         .get("name")
@@ -330,16 +336,81 @@ pub async fn pairing_code(State(state): State<AppState>, headers: HeaderMap, bod
         .unwrap_or_else(|| "iPhone".into());
     let store = state.store.clone();
     let minutes = state.settings.pairing_minutes;
-    match blocking(move || store.create_pairing_code(&name, minutes, CodeKind::Device)).await {
-        Ok(Ok((code, expires))) => ok(&json!({
-            "code": format_code(&code),
-            "expires_at": iso_utc(expires),
-            "expires_in": minutes * 60,
-            "hub_url": state.settings.public_url,
-        })),
+    let fallback_url = state.settings.public_url.clone();
+    match blocking(move || {
+        store
+            .create_pairing_code(&name, minutes, CodeKind::Device)
+            .map(|created| (created, active_tailscale_url(&backend.tailscale())))
+    })
+    .await
+    {
+        Ok(Ok(((code, expires), tailscale_url))) => {
+            let formatted = format_code(&code);
+            let hub_url = tailscale_url.or(fallback_url);
+            let pairing_uri = hub_url
+                .as_deref()
+                .filter(|url| !url.is_empty())
+                .map(|url| pairing_uri(url, &formatted));
+            let qr = pairing_uri.as_deref().and_then(qr_svg_path);
+            ok(&json!({
+                "code": formatted,
+                "expires_at": iso_utc(expires),
+                "expires_in": minutes * 60,
+                "hub_url": hub_url,
+                "pairing_uri": pairing_uri,
+                "qr": qr,
+            }))
+        }
         Ok(Err(problem)) => internal(problem),
         Err(join) => internal(join),
     }
+}
+
+/// Active Tailscale Serve HTTPS URL from the desktop backend, when Serve is on.
+fn active_tailscale_url(tailscale: &Value) -> Option<String> {
+    let serve = tailscale.get("serve")?;
+    if serve.get("active").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let url = serve.get("url").and_then(Value::as_str)?.trim();
+    url.starts_with("https://").then(|| url.to_string())
+}
+
+/// Deep link scanned by the Relay iPhone app or the iOS Camera app to pre-fill pairing.
+fn pairing_uri(hub_url: &str, code: &str) -> String {
+    format!(
+        "relay://pair?url={}&code={}",
+        crate::http::quote(hub_url),
+        crate::http::quote(code),
+    )
+}
+
+/// Compact SVG path + viewBox size (with a 4-module quiet zone) for a QR code.
+fn qr_svg_path(payload: &str) -> Option<Value> {
+    let qr = qrcode::QrCode::with_error_correction_level(payload.as_bytes(), qrcode::EcLevel::M).ok()?;
+    let width = qr.width();
+    let quiet = 4usize;
+    let mut path = String::with_capacity(width * width * 2);
+    for y in 0..width {
+        let mut x = 0;
+        while x < width {
+            if qr[(x, y)] == qrcode::Color::Dark {
+                let start = x;
+                while x < width && qr[(x, y)] == qrcode::Color::Dark {
+                    x += 1;
+                }
+                let run = x - start;
+                use std::fmt::Write;
+                let _ = write!(path, "M{} {}h{run}v1h-{run}z", start + quiet, y + quiet);
+            } else {
+                x += 1;
+            }
+        }
+    }
+    Some(json!({
+        "size": width + quiet * 2,
+        "path": path,
+    }))
 }
 
 pub async fn devices(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -631,6 +702,53 @@ pub async fn start_dragging(State(state): State<AppState>, headers: HeaderMap) -
         }
         Err(response) => response,
     }
+}
+
+/// Poll the status of an OAuth authorization handed off from the browser to the desktop app.
+pub async fn oauth_handoff_status(State(state): State<AppState>, Path(handoff_id): Path<String>) -> Response {
+    let Some(oauth) = state.oauth.clone() else {
+        return crate::http::not_found();
+    };
+    let status = blocking(move || oauth.handoff_status(&handoff_id)).await.ok().flatten();
+    match status {
+        Some(status) => ok(&status),
+        None => failure(
+            StatusCode::NOT_FOUND,
+            "This sign-in request expired or was already answered. Start the sign-in again from your app.",
+        ),
+    }
+}
+
+/// Re-focus the desktop approval window for an in-flight OAuth handoff.
+pub async fn oauth_handoff_focus(
+    State(state): State<AppState>,
+    Path(handoff_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = refuse_cross_site(&headers) {
+        return response;
+    }
+    let (Some(oauth), Some(backend)) = (
+        state.oauth.clone(),
+        state.desktop.as_ref().map(|mode| mode.backend().clone()),
+    ) else {
+        return crate::http::not_found();
+    };
+    let request_id = blocking(move || oauth.handoff_request_id(&handoff_id))
+        .await
+        .ok()
+        .flatten();
+    let Some(request_id) = request_id else {
+        return failure(
+            StatusCode::NOT_FOUND,
+            "This sign-in request expired or was already answered. Start the sign-in again from your app.",
+        );
+    };
+    let page = format!("#/connect/{request_id}");
+    action(backend, move |backend| {
+        backend.open_page(&page).map(|()| json!({"ok": true}))
+    })
+    .await
 }
 
 #[cfg(test)]

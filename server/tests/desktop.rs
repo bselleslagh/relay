@@ -40,7 +40,14 @@ impl DesktopBackend for Backend {
         json!({"data_dir": "/data"})
     }
     fn tailscale(&self) -> Value {
-        json!({"installed": true, "running": true})
+        json!({
+            "installed": true,
+            "running": true,
+            "serve": {
+                "active": true,
+                "url": "https://macbook.tail97bc9d.ts.net:8443"
+            }
+        })
     }
     fn enable_serve(&self, https_port: Option<u16>, replace: bool) -> Value {
         self.record(format!("serve {https_port:?} {replace}"));
@@ -107,6 +114,10 @@ impl DesktopBackend for Backend {
     }
     fn start_dragging(&self) -> Result<(), String> {
         self.record("drag".into());
+        Ok(())
+    }
+    fn open_page(&self, page: &str) -> Result<(), String> {
+        self.record(format!("open_page {page}"));
         Ok(())
     }
     fn mcp_clients(&self) -> Result<Value, String> {
@@ -293,6 +304,14 @@ async fn the_window_pairs_iphones_and_manages_devices() -> TestResult {
     assert_eq!(code.len(), 9);
     assert_eq!(code.as_bytes()[4], b'-');
     assert_eq!(created["expires_in"], 600);
+    assert_eq!(created["hub_url"], "https://macbook.tail97bc9d.ts.net:8443");
+    let pairing_uri = created["pairing_uri"].as_str().unwrap_or_default();
+    assert_eq!(
+        pairing_uri,
+        format!("relay://pair?url=https%3A%2F%2Fmacbook.tail97bc9d.ts.net%3A8443&code={code}")
+    );
+    assert!(created["qr"]["size"].as_u64().unwrap_or_default() >= 29);
+    assert!(created["qr"]["path"].as_str().unwrap_or_default().starts_with('M'));
     let paired = env.store.redeem_pairing_code(&code, None)?;
     assert_eq!(paired.name, "Ben's iPhone");
     let devices = window.get("/web/api/desktop/devices").await.json();
@@ -570,6 +589,97 @@ async fn stopped_server_refuses_external_traffic_but_keeps_desktop_controls_open
     control.set_running(true, Some(relay_hub::time::iso_utc(env.store.now())));
     assert_eq!(local.get("/healthz").await.code(), 200);
     assert_eq!(local.get("/web/api/stats").await.json()["running"], true);
+    Ok(())
+}
+
+#[tokio::test]
+async fn oauth_authorize_hands_off_to_desktop_window_without_browser_signin() -> TestResult {
+    let env = Env::with_public_url(Some(PUBLIC));
+    let backend = Arc::new(Backend::default());
+    let mut settings = env.settings.clone();
+    settings.port = PORT;
+    let router = Hub::new(settings, env.store.clone())
+        .desktop(DesktopMode::new(SECRET, backend.clone()))
+        .router();
+
+    // Register a local MCP client (e.g. Grokbot) and start OAuth from an unsigned-in browser.
+    let mut browser = Client::new(router.clone(), PUBLIC);
+    let registered = browser
+        .post_json(
+            "/register",
+            json!({
+                "client_name": "Grokbot",
+                "redirect_uris": ["http://127.0.0.1:43210/callback"],
+                "token_endpoint_auth_method": "none"
+            }),
+            &[],
+        )
+        .await;
+    assert_eq!(registered.code(), 201);
+    let client_id = registered.json()["client_id"].as_str().unwrap().to_string();
+
+    let authorized = browser
+        .get(&format!(
+            "/authorize?response_type=code&client_id={client_id}&redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Fcallback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=xyz"
+        ))
+        .await;
+    assert_eq!(authorized.code(), 302);
+    let location = authorized.header("location").to_string();
+    let handoff_id = location
+        .strip_prefix(&format!("{PUBLIC}/#/approve/"))
+        .expect("browser should land on desktop handoff page, not sign-in")
+        .to_string();
+
+    // Desktop backend was asked to open the signed-in approval screen directly.
+    let calls = backend.calls();
+    let opened = calls
+        .iter()
+        .find_map(|call| call.strip_prefix("open_page #/connect/"))
+        .expect("desktop window should open #/connect/<request_id>")
+        .to_string();
+
+    // Browser polls handoff status without needing a web sign-in cookie.
+    let pending = browser.get(&format!("/web/api/oauth-handoff/{handoff_id}")).await;
+    assert_eq!(pending.code(), 200);
+    assert_eq!(pending.json()["status"], "pending");
+    assert_eq!(pending.json()["name"], "Grokbot");
+
+    // Browser can re-focus Relay Hub if needed.
+    let focused = browser
+        .post_json(&format!("/web/api/oauth-handoff/{handoff_id}/focus"), json!({}), &[WEB])
+        .await;
+    assert_eq!(focused.code(), 200);
+
+    // User clicks Allow inside the already-signed-in Relay Hub desktop window.
+    let mut desktop_window = Client::new(router, &format!("http://127.0.0.1:{PORT}"));
+    assert_eq!(
+        desktop_window
+            .get(&format!("/desktop/bootstrap?token={SECRET}"))
+            .await
+            .code(),
+        303
+    );
+    let approved = desktop_window
+        .post_json(&format!("/web/api/connect/{opened}"), json!({"allow": true}), &[WEB])
+        .await;
+    assert_eq!(approved.code(), 200);
+    let approved_body = approved.json();
+    assert_eq!(approved_body["handed_off"], true);
+    let callback = approved_body["redirect"].as_str().unwrap().to_string();
+    assert!(callback.starts_with("http://127.0.0.1:43210/callback?code="));
+    assert!(callback.ends_with("&state=xyz"));
+
+    // Next browser poll receives the redirect once and consumes it.
+    let done = browser.get(&format!("/web/api/oauth-handoff/{handoff_id}")).await;
+    assert_eq!(done.code(), 200);
+    assert_eq!(done.json(), json!({"status": "done", "redirect": callback}));
+    assert_eq!(
+        browser
+            .get(&format!("/web/api/oauth-handoff/{handoff_id}"))
+            .await
+            .code(),
+        404
+    );
     Ok(())
 }
 

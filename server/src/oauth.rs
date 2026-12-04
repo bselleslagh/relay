@@ -67,10 +67,28 @@ struct AuthorizationCode {
     resource: Option<String>,
 }
 
+struct DesktopHandoff {
+    request_id: String,
+    name: String,
+    returns_to: String,
+    created_at: Timestamp,
+    expires_at: Timestamp,
+    last_poll_at: Option<Timestamp>,
+    redirect: Option<String>,
+}
+
+/// Outcome of approving or denying an OAuth request.
+pub struct Decision {
+    pub redirect: String,
+    /// True when the initiating browser tab is waiting on a desktop handoff and will receive `redirect`.
+    pub handed_off: bool,
+}
+
 #[derive(Default)]
 struct Requests {
     pending: IndexMap<String, Pending>,
     codes: HashMap<String, AuthorizationCode>,
+    handoffs: IndexMap<String, DesktopHandoff>,
 }
 
 /// The authorization server's state. Requests and codes are short-lived and single-use, so memory is enough: a
@@ -162,7 +180,7 @@ fn normalize_url(text: &str) -> Result<String, String> {
         .map_err(|error| format!("Input should be a valid URL, {error}"))
 }
 
-/// Agents may return to the computer they run on, without fragments or embedded credentials.
+/// Agents may return to a loopback address on the user's own computer, without fragments or embedded credentials.
 pub fn is_loopback(uri: &str) -> bool {
     let Ok(url) = url::Url::parse(uri) else { return false };
     url.scheme() == "http"
@@ -177,25 +195,18 @@ pub fn is_loopback(uri: &str) -> bool {
         }
 }
 
-/// Trusted cloud connector callbacks (xAI Grok Bot over Tailscale) that cannot bind a loopback port.
-pub fn is_trusted_cloud_connector(uri: &str) -> bool {
+/// Hosted or tailnet connectors may also return to an `https://` callback without fragments or embedded credentials.
+pub fn is_https_redirect(uri: &str) -> bool {
     let Ok(url) = url::Url::parse(uri) else { return false };
     url.scheme() == "https"
         && url.fragment().is_none()
         && url.username().is_empty()
         && url.password().is_none()
-        && match url.host() {
-            Some(url::Host::Domain(domain)) => {
-                let host = domain.to_ascii_lowercase();
-                host == "grok.com" || host.ends_with(".grok.com") || host == "x.ai" || host.ends_with(".x.ai")
-            }
-            _ => false,
-        }
+        && url.host().is_some()
 }
 
-/// Allowed OAuth redirect URIs: local loopback apps and xAI Grok Bot HTTPS connector callbacks.
-pub fn is_allowed_redirect_uri(uri: &str) -> bool {
-    is_loopback(uri) || is_trusted_cloud_connector(uri)
+pub fn is_allowed_redirect(uri: &str) -> bool {
+    is_loopback(uri) || is_https_redirect(uri)
 }
 
 /// `scheme://host:port` of a redirect, as the approval page shows where the browser returns.
@@ -337,6 +348,7 @@ impl OAuth {
         let now = self.store.now();
         requests.pending.retain(|_, request| request.expires_at >= now);
         requests.codes.retain(|_, code| code.expires_at >= now);
+        requests.handoffs.retain(|_, handoff| handoff.expires_at >= now);
     }
 
     fn client(&self, client_id: &str) -> Option<Client> {
@@ -350,49 +362,145 @@ impl OAuth {
         }
     }
 
-    /// What the approval page shows: the agent's own name and where the browser returns.
+    /// What the approval page shows: the agent's own name, where the browser returns, and whether it is remote HTTPS.
     pub fn pending(&self, request_id: &str) -> Option<Value> {
         let mut requests = self.lock();
         self.prune(&mut requests);
         let request = requests.pending.get(request_id)?;
         let expires_in = request.expires_at.duration_since(self.store.now()).as_secs();
-        Some(json!({"name": request.name, "returns_to": netloc(&request.redirect_uri), "expires_in": expires_in}))
+        Some(json!({
+            "name": request.name,
+            "returns_to": netloc(&request.redirect_uri),
+            "remote": !is_loopback(&request.redirect_uri),
+            "expires_in": expires_in,
+        }))
+    }
+
+    /// Register a browser-to-desktop handoff for a pending request. Returns a 192-bit capability token.
+    pub fn register_desktop_handoff(&self, request_id: &str) -> Option<String> {
+        let handoff_id = secrets::token_urlsafe24().ok()?;
+        let mut requests = self.lock();
+        self.prune(&mut requests);
+        let (name, returns_to, expires_at) = {
+            let request = requests.pending.get(request_id)?;
+            (request.name.clone(), netloc(&request.redirect_uri), request.expires_at)
+        };
+        let now = self.store.now();
+        while requests.handoffs.len() >= MAX_PENDING {
+            requests.handoffs.shift_remove_index(0);
+        }
+        requests.handoffs.insert(
+            handoff_id.clone(),
+            DesktopHandoff {
+                request_id: request_id.to_string(),
+                name,
+                returns_to,
+                created_at: now,
+                expires_at,
+                last_poll_at: None,
+                redirect: None,
+            },
+        );
+        Some(handoff_id)
+    }
+
+    /// Poll a browser handoff: returns pending details, or consumes and returns the final redirect once answered.
+    pub fn handoff_status(&self, handoff_id: &str) -> Option<Value> {
+        let mut requests = self.lock();
+        self.prune(&mut requests);
+        let now = self.store.now();
+        if let Some(handoff) = requests.handoffs.get(handoff_id)
+            && handoff.redirect.is_some()
+        {
+            let completed = requests.handoffs.shift_remove(handoff_id)?;
+            return Some(json!({
+                "status": "done",
+                "redirect": completed.redirect?,
+            }));
+        }
+        let request_id = requests.handoffs.get(handoff_id)?.request_id.clone();
+        if !requests.pending.contains_key(&request_id) {
+            requests.handoffs.shift_remove(handoff_id);
+            return None;
+        }
+        let handoff = requests.handoffs.get_mut(handoff_id)?;
+        handoff.last_poll_at = Some(now);
+        Some(json!({
+            "status": "pending",
+            "name": handoff.name,
+            "returns_to": handoff.returns_to,
+        }))
+    }
+
+    /// The pending OAuth request behind a handoff, so the browser can ask Relay Hub to come to the front.
+    pub fn handoff_request_id(&self, handoff_id: &str) -> Option<String> {
+        let mut requests = self.lock();
+        self.prune(&mut requests);
+        let request_id = requests.handoffs.get(handoff_id)?.request_id.clone();
+        requests.pending.contains_key(&request_id).then_some(request_id)
     }
 
     /// Approve or deny a request once. Returns where to send the browser: back to the agent.
-    pub fn decide(&self, request_id: &str, allow: bool) -> Result<Option<String>, secrets::RandomUnavailable> {
+    pub fn decide(&self, request_id: &str, allow: bool) -> Result<Option<Decision>, secrets::RandomUnavailable> {
         let mut requests = self.lock();
         self.prune(&mut requests);
         let Some(request) = requests.pending.shift_remove(request_id) else {
             return Ok(None);
         };
-        if !allow {
-            return Ok(Some(redirect_with(
+        let redirect_url = if !allow {
+            redirect_with(
                 &request.redirect_uri,
                 &[
                     ("error", Some("access_denied")),
                     ("error_description", Some("Denied on the Relay Hub.")),
                     ("state", request.state.as_deref()),
                 ],
-            )));
+            )
+        } else {
+            let code = secrets::token_urlsafe32()?;
+            requests.codes.insert(
+                hash_secret(&code),
+                AuthorizationCode {
+                    client_id: request.client_id,
+                    scopes: request.scopes.unwrap_or_else(|| vec![SCOPE.into()]),
+                    expires_at: add_seconds(self.store.now(), CODE_SECONDS),
+                    code_challenge: request.code_challenge,
+                    redirect_uri: request.redirect_uri.clone(),
+                    redirect_uri_provided_explicitly: request.redirect_uri_provided_explicitly,
+                    resource: request.resource,
+                },
+            );
+            redirect_with(
+                &request.redirect_uri,
+                &[("code", Some(code.as_str())), ("state", request.state.as_deref())],
+            )
+        };
+        let now = self.store.now();
+        let mut handed_off = false;
+        let handoff_key = requests
+            .handoffs
+            .iter()
+            .find(|(_, handoff)| handoff.request_id == request_id)
+            .map(|(key, _)| key.clone());
+        if let Some(key) = handoff_key
+            && let Some(handoff) = requests.handoffs.get_mut(&key)
+        {
+            let active = handoff
+                .last_poll_at
+                .is_some_and(|seen| now.duration_since(seen).as_secs() <= 5)
+                || now.duration_since(handoff.created_at).as_secs() <= 8;
+            if active {
+                handoff.redirect = Some(redirect_url.clone());
+                handoff.expires_at = add_seconds(now, 60);
+                handed_off = true;
+            } else {
+                requests.handoffs.shift_remove(&key);
+            }
         }
-        let code = secrets::token_urlsafe32()?;
-        requests.codes.insert(
-            hash_secret(&code),
-            AuthorizationCode {
-                client_id: request.client_id,
-                scopes: request.scopes.unwrap_or_else(|| vec![SCOPE.into()]),
-                expires_at: add_seconds(self.store.now(), CODE_SECONDS),
-                code_challenge: request.code_challenge,
-                redirect_uri: request.redirect_uri.clone(),
-                redirect_uri_provided_explicitly: request.redirect_uri_provided_explicitly,
-                resource: request.resource,
-            },
-        );
-        Ok(Some(redirect_with(
-            &request.redirect_uri,
-            &[("code", Some(code.as_str())), ("state", request.state.as_deref())],
-        )))
+        Ok(Some(Decision {
+            redirect: redirect_url,
+            handed_off,
+        }))
     }
 
     /// Check an access token for `/mcp`: the static token, or an approved agent's current access token.
@@ -676,21 +784,31 @@ async fn register_inner(oauth: Arc<OAuth>, headers: &HeaderMap, body: Body) -> R
             "response_types must include 'code' for authorization_code grant",
         );
     }
-    // Desktop apps such as Cursor and VS Code register a loopback URI alongside web or custom-scheme fallbacks; keep
-    // only allowed loopback URIs and trusted xAI Grok Bot HTTPS callbacks.
-    let allowed: Vec<Value> = list("redirect_uris")
-        .into_iter()
-        .filter(|uri| is_allowed_redirect_uri(uri))
+    // Prefer loopback URIs when a desktop app advertises both local and web fallbacks (such as Cursor); otherwise
+    // allow `https://` callbacks for remote/tailnet connectors while still blocking plain non-localhost HTTP or custom schemes.
+    let submitted = list("redirect_uris");
+    let loopback: Vec<Value> = submitted
+        .iter()
+        .filter(|uri| is_loopback(uri))
+        .cloned()
         .map(Value::String)
         .collect();
-    if allowed.is_empty() {
+    let accepted: Vec<Value> = if !loopback.is_empty() {
+        loopback
+    } else {
+        submitted
+            .into_iter()
+            .filter(|uri| is_https_redirect(uri))
+            .map(Value::String)
+            .collect()
+    };
+    if accepted.is_empty() {
         return registration_error(
             "invalid_redirect_uri",
-            "Relay Hub signs in local apps (http://localhost or http://127.0.0.1) and xAI Grok Bot \
-             (https://grok.com or https://*.x.ai) only.",
+            "Relay Hub accepts http://localhost, http://127.0.0.1, or https:// redirect URIs only.",
         );
     }
-    metadata.insert("redirect_uris".into(), Value::Array(allowed));
+    metadata.insert("redirect_uris".into(), Value::Array(accepted));
     let Ok(client_id) = secrets::uuid4() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -720,29 +838,55 @@ fn authorize_error_json(error: &str, description: &str, state: Option<&str>) -> 
     response
 }
 
-pub async fn authorize_get(State(state): State<AppState>, Query(params): Query<Vec<(String, String)>>) -> Response {
+pub async fn authorize_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<Vec<(String, String)>>,
+) -> Response {
     let fields: IndexMap<String, String> = params.into_iter().collect();
-    authorize(state, fields).await
+    authorize(state, headers, fields).await
 }
 
 pub async fn authorize_post(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Response {
     match read_body(&headers, body, FORM_LIMIT).await {
-        Ok(bytes) => authorize(state, form_fields(&bytes)).await,
+        Ok(bytes) => authorize(state, headers, form_fields(&bytes)).await,
         Err(_) => authorize_error_json("invalid_request", "Request body is too large", None),
     }
 }
 
-async fn authorize(state: AppState, params: IndexMap<String, String>) -> Response {
+async fn authorize(state: AppState, headers: HeaderMap, params: IndexMap<String, String>) -> Response {
     let Some(oauth) = oauth_state(&state) else {
         return crate::http::not_found();
     };
     let worker = oauth.clone();
-    blocking(move || authorize_blocking(&worker, &params))
-        .await
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    let request_id = match blocking(move || authorize_blocking(&worker, &params)).await {
+        Ok(Ok(request_id)) => request_id,
+        Ok(Err(response)) => return response,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if let Some(backend) = state.desktop.as_ref().map(|mode| mode.backend().clone())
+        && !crate::web::has_viewer(&state, &headers).await
+    {
+        let page = format!("#/connect/{request_id}");
+        let opened = blocking(move || backend.open_page(&page))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .is_some();
+        if opened {
+            let oauth_for_handoff = oauth.clone();
+            let id_for_handoff = request_id.clone();
+            if let Ok(Some(handoff_id)) =
+                blocking(move || oauth_for_handoff.register_desktop_handoff(&id_for_handoff)).await
+            {
+                return redirect(&format!("{}/#/approve/{handoff_id}", oauth.public_url));
+            }
+        }
+    }
+    redirect(&format!("{}/#/connect/{request_id}", oauth.public_url))
 }
 
-fn authorize_blocking(oauth: &OAuth, params: &IndexMap<String, String>) -> Response {
+fn authorize_blocking(oauth: &OAuth, params: &IndexMap<String, String>) -> Result<String, Response> {
     let get = |key: &str| params.get(key).map(String::as_str);
     let state = get("state");
     // Errors go back to the agent when its client and redirect URI are known; otherwise to the browser as JSON.
@@ -808,41 +952,45 @@ fn authorize_blocking(oauth: &OAuth, params: &IndexMap<String, String>) -> Respo
         } else {
             "invalid_request"
         };
-        return error_response(error, &problems.join("\n"), None);
+        return Err(error_response(error, &problems.join("\n"), None));
     }
     let (Some(client_id), Some(code_challenge)) = (get("client_id"), get("code_challenge")) else {
-        return error_response("invalid_request", "client_id: Field required", None);
+        return Err(error_response("invalid_request", "client_id: Field required", None));
     };
     let Some(client) = oauth.client(client_id) else {
-        return authorize_error_json("invalid_request", &format!("Client ID '{client_id}' not found"), state);
+        return Err(authorize_error_json(
+            "invalid_request",
+            &format!("Client ID '{client_id}' not found"),
+            state,
+        ));
     };
     let redirect_uri = match client.validate_redirect_uri(redirect_uri.as_deref()) {
         Ok(uri) => uri,
-        Err(message) => return authorize_error_json("invalid_request", &message, state),
+        Err(message) => return Err(authorize_error_json("invalid_request", &message, state)),
     };
     let scopes = match client.validate_scope(get("scope")) {
         Ok(scopes) => scopes,
-        Err(message) => return error_response("invalid_scope", &message, Some(&client)),
+        Err(message) => return Err(error_response("invalid_scope", &message, Some(&client))),
     };
     let resource = get("resource");
     if let Some(resource) = resource
         && ![oauth.resource.as_str(), oauth.public_url.as_str()].contains(&resource.trim_end_matches('/'))
     {
-        return error_response(
+        return Err(error_response(
             "invalid_request",
             "This Relay Hub only issues tokens for its own MCP endpoint.",
             Some(&client),
-        );
+        ));
     }
-    if !is_allowed_redirect_uri(&redirect_uri) {
-        return error_response(
+    if !is_allowed_redirect(&redirect_uri) {
+        return Err(error_response(
             "invalid_request",
-            "Only local apps and xAI Grok Bot can sign in.",
+            "Redirect URI must be http://localhost, http://127.0.0.1, or https://.",
             Some(&client),
-        );
+        ));
     }
     let Ok(request_id) = secrets::token_urlsafe24() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
     };
     let mut requests = oauth.lock();
     oauth.prune(&mut requests);
@@ -863,7 +1011,7 @@ fn authorize_blocking(oauth: &OAuth, params: &IndexMap<String, String>) -> Respo
             expires_at: add_seconds(oauth.store.now(), REQUEST_SECONDS),
         },
     );
-    redirect(&format!("{}/#/connect/{request_id}", oauth.public_url))
+    Ok(request_id)
 }
 
 // Client authentication for /token and /revoke
@@ -1212,33 +1360,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redirect_uris_must_be_loopback() {
+    fn redirect_uris_must_be_loopback_or_https() {
         assert!(is_loopback("http://127.0.0.1:43123/callback"));
         assert!(is_loopback("http://localhost:5555/callback"));
         assert!(is_loopback("http://[::1]:5555/cb"));
         assert!(!is_loopback("https://127.0.0.1/cb"));
-        assert!(!is_loopback("http://127.0.0.1:43123/cb#frag"));
-        assert!(!is_loopback("http://user:pass@127.0.0.1:43123/cb"));
-        assert!(!is_loopback("http://hub.tailnet.ts.net/callback"));
-        assert!(!is_loopback("myapp://callback"));
-        assert!(is_trusted_cloud_connector(
-            "https://grok.com/connectors-oauth-exchange-code/"
-        ));
-        assert!(is_trusted_cloud_connector(
-            "https://console.x.ai/connectors-oauth-exchange-code"
-        ));
-        assert!(!is_trusted_cloud_connector("http://grok.com/cb"));
-        assert!(!is_trusted_cloud_connector("https://grok.com/cb#frag"));
-        assert!(!is_trusted_cloud_connector("https://user:pass@grok.com/cb"));
-        assert!(!is_trusted_cloud_connector("https://evil-grok.com/cb"));
-        assert!(!is_trusted_cloud_connector("https://evil.example/cb"));
-        assert!(is_allowed_redirect_uri("http://127.0.0.1:43123/callback"));
-        assert!(is_allowed_redirect_uri(
-            "https://grok.com/connectors-oauth-exchange-code/"
-        ));
-        assert!(!is_allowed_redirect_uri(
-            "https://www.cursor.com/agents/mcp/oauth/callback"
-        ));
+        assert!(is_https_redirect("https://connector.example.com/oauth/callback"));
+        assert!(is_https_redirect("https://grok.com/connectors-oauth-exchange-code/"));
+        assert!(!is_https_redirect("https://connector.example.com/cb#frag"));
+        assert!(!is_https_redirect("https://user:pass@connector.example.com/cb"));
+        assert!(is_allowed_redirect("https://connector.example.com/oauth/callback"));
+        assert!(!is_allowed_redirect("http://127.0.0.1:43123/cb#frag"));
+        assert!(!is_allowed_redirect("http://user:pass@127.0.0.1:43123/cb"));
+        assert!(!is_allowed_redirect("http://hub.tailnet.ts.net/callback"));
+        assert!(!is_allowed_redirect("myapp://callback"));
         assert!(valid_pkce_verifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"));
         assert!(!valid_pkce_verifier("short"));
         assert!(!valid_pkce_verifier(&"a".repeat(129)));

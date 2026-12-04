@@ -11,7 +11,7 @@ use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::Color;
-use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
+use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -273,7 +273,7 @@ fn inside(url: &Url, port: u16) -> bool {
 /// On macOS, keep the rounded frame, shadow and resize handles of an overlay title bar while hiding the native
 /// traffic lights and titlebar separator so the dashboard can draw its own glass header cleanly.
 #[cfg(target_os = "macos")]
-fn hide_native_titlebar_buttons(window: &tauri::WebviewWindow) {
+fn hide_native_titlebar_buttons<R: Runtime>(window: &tauri::WebviewWindow<R>) {
     let target = window.clone();
     let _ = window.run_on_main_thread(move || {
         use objc2_app_kit::{NSTitlebarSeparatorStyle, NSWindow, NSWindowButton};
@@ -294,8 +294,16 @@ fn hide_native_titlebar_buttons(window: &tauri::WebviewWindow) {
     });
 }
 
+#[cfg(target_os = "macos")]
+fn activate_macos_app() {
+    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+    #[allow(deprecated)]
+    let _ = NSRunningApplication::currentApplication()
+        .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+}
+
 /// Show the dashboard, creating its window if needed, optionally on a page such as the setup.
-pub fn show_dashboard(app: &AppHandle, page: Option<&str>) {
+pub fn show_dashboard<R: Runtime>(app: &AppHandle<R>, page: Option<&str>) {
     let Some(desktop) = app.try_state::<Arc<Desktop>>() else {
         return;
     };
@@ -314,6 +322,8 @@ pub fn show_dashboard(app: &AppHandle, page: Option<&str>) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        #[cfg(target_os = "macos")]
+        activate_macos_app();
         return;
     }
     let Ok(url) = Url::parse(&desktop.bootstrap_url(page)) else {
@@ -348,6 +358,8 @@ pub fn show_dashboard(app: &AppHandle, page: Option<&str>) {
         Ok(window) => {
             #[cfg(target_os = "macos")]
             hide_native_titlebar_buttons(&window);
+            #[cfg(target_os = "macos")]
+            activate_macos_app();
             let hidden = window.clone();
             let app_handle = app.clone();
             let desktop_ref = desktop.inner().clone();
@@ -372,7 +384,7 @@ pub fn show_dashboard(app: &AppHandle, page: Option<&str>) {
 }
 
 /// The app's own page explaining why the hub could not start.
-fn open_problem(app: &AppHandle, message: &str) -> tauri::Result<()> {
+fn open_problem<R: Runtime>(app: &AppHandle<R>, message: &str) -> tauri::Result<()> {
     let page = format!("index.html#{}", relay_hub::http::quote(message));
     if let Some(window) = app.get_webview_window(WINDOW) {
         window.close()?;

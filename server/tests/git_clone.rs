@@ -75,6 +75,9 @@ async fn git_clones_the_marketplace_fully_and_shallowly() -> TestResult {
             let skill =
                 std::fs::read_to_string(checkout.join("plugins/relay-hub/skills/health/SKILL.md")).map_err(text)?;
             assert!(skill.starts_with("---\nname: health\n"));
+            let dashboards_skill =
+                std::fs::read_to_string(checkout.join("plugins/relay-hub/skills/dashboards/SKILL.md")).map_err(text)?;
+            assert!(dashboards_skill.starts_with("---\nname: dashboards\n"));
             let mcp = std::fs::read_to_string(checkout.join("plugins/relay-hub/.mcp.json")).map_err(text)?;
             assert!(mcp.contains(&format!("{public}/mcp")));
             assert!(checkout.join(".claude-plugin/marketplace.json").is_file());

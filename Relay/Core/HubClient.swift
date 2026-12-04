@@ -13,7 +13,19 @@ struct HubDeviceStatus: Decodable {
     let name: String
     let timeZone: String
     let actionableWrites: Int
-    enum CodingKeys: String, CodingKey { case name, timeZone = "time_zone", actionableWrites = "actionable_writes" }
+    let dashboardsRevision: String?
+    let capabilities: [String]?
+    enum CodingKeys: String, CodingKey {
+        case name, capabilities
+        case timeZone = "time_zone"
+        case actionableWrites = "actionable_writes"
+        case dashboardsRevision = "dashboards_revision"
+    }
+}
+
+enum DashboardFetchResult {
+    case snapshot(DashboardSnapshot)
+    case notModified
 }
 
 /// Client for Relay Hub's device API: pairing, type registration, uploads and the Apple Health write queue.
@@ -92,6 +104,22 @@ final class HubClient {
         let data = try await authorized("v1/writes/\(id)/ack", method: "POST", body: JSONSerialization.data(withJSONObject: object), wifiOnly: wifiOnly)
         return try JSONDecoder().decode(Acked.self, from: data).status
     }
+    func listDashboards(wifiOnly: Bool) async throws -> DashboardListResponse {
+        try JSONDecoder().decode(DashboardListResponse.self, from: await authorized("v1/dashboards", method: "GET", body: nil, wifiOnly: wifiOnly))
+    }
+    func fetchDashboard(id: String, etag: String?, wifiOnly: Bool) async throws -> DashboardFetchResult {
+        guard let credentials = try vault.read() else { throw RelayError.notConnected }
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let (data, status) = try await send(
+            server: credentials.server, path: "v1/dashboards/\(encoded)", method: "GET",
+            body: nil, token: credentials.token, ifNoneMatch: etag, wifiOnly: wifiOnly
+        )
+        if status == 304 { return .notModified }
+        if status == 401 { throw RelayError.expiredSession }
+        if status == 403 { throw RelayError.refused(Self.message(data) ?? "Relay Hub refused this request.") }
+        guard (200...299).contains(status) else { throw RelayError.server(status) }
+        return .snapshot(try JSONDecoder().decode(DashboardSnapshot.self, from: data))
+    }
     private func authorized(_ path: String, method: String, body: Data?, wifiOnly: Bool) async throws -> Data {
         guard let credentials = try vault.read() else { throw RelayError.notConnected }
         let (data, status) = try await send(server: credentials.server, path: path, method: method, body: body, token: credentials.token, wifiOnly: wifiOnly)
@@ -104,11 +132,13 @@ final class HubClient {
         struct Failure: Decodable { let error: String }
         return try? JSONDecoder().decode(Failure.self, from: data).error
     }
-    private func send(server: ServerAddress, path: String, method: String, body: Data?, token: String?, wifiOnly: Bool) async throws -> (Data, Int) {
+    private func send(server: ServerAddress, path: String, method: String, body: Data?, token: String?,
+                      ifNoneMatch: String? = nil, wifiOnly: Bool) async throws -> (Data, Int) {
         var request = URLRequest(url: server.endpoint(path)); request.httpMethod = method; request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Relay/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let ifNoneMatch { request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
         let (data, response) = try await session(wifiOnly: wifiOnly).data(for: request)
         guard let status = (response as? HTTPURLResponse)?.statusCode else { throw RelayError.invalidResponse }
         return (data, status)

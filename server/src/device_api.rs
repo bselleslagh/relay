@@ -2,7 +2,7 @@
 
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
-use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, ETAG, IF_NONE_MATCH, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -111,8 +111,14 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Respon
         Err(response) => return response,
     };
     let store = state.store.clone();
-    let counts = match blocking(move || store.queue_counts()).await {
-        Ok(Ok(counts)) => counts,
+    let (counts, dashboards_rev) = match blocking(move || {
+        let counts = store.queue_counts()?;
+        let rev = crate::dashboards::dashboards_revision(&store)?;
+        Ok::<_, StoreError>((counts, rev))
+    })
+    .await
+    {
+        Ok(Ok(data)) => data,
         Ok(Err(problem)) => return internal(problem),
         Err(join) => return internal(join),
     };
@@ -125,6 +131,8 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Respon
             "time_zone": state.settings.timezone,
             "server_time": Moment::utc(state.store.now()).iso_seconds(),
             "actionable_writes": count("pending") + count("delete_requested"),
+            "dashboards_revision": dashboards_rev,
+            "capabilities": ["dashboards"],
         }),
     )
 }
@@ -284,4 +292,74 @@ pub async fn upload(State(state): State<AppState>, headers: HeaderMap, body: Bod
         Err(join) => internal(join),
     }
     .into_response()
+}
+
+pub async fn list_dashboards(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = device(&state, &headers).await {
+        return response;
+    }
+    let store = state.store.clone();
+    match blocking(move || {
+        let items = crate::dashboards::list_dashboards(&store, false)?;
+        let rev = crate::dashboards::dashboards_revision(&store)?;
+        Ok::<_, StoreError>((items, rev))
+    })
+    .await
+    {
+        Ok(Ok((items, rev))) => {
+            let mut response = json_response(
+                StatusCode::OK,
+                &json!({
+                    "dashboards_revision": rev,
+                    "snapshot_version": crate::dashboards::SNAPSHOT_VERSION,
+                    "dashboards": items,
+                }),
+            );
+            response
+                .headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
+        Ok(Err(problem)) => internal(problem),
+        Err(join) => internal(join),
+    }
+}
+
+pub async fn get_dashboard(
+    State(state): State<AppState>,
+    Path(dashboard_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = device(&state, &headers).await {
+        return response;
+    }
+    let if_none_match = header(&headers, IF_NONE_MATCH.as_str()).map(str::to_string);
+    let context = state.tools.clone();
+    match blocking(move || crate::dashboards::evaluate_saved(&context, &dashboard_id)).await {
+        Ok(Ok(snapshot)) => {
+            let etag = snapshot
+                .get("etag")
+                .and_then(Value::as_str)
+                .unwrap_or("\"\"")
+                .to_string();
+            let etag_header = HeaderValue::from_str(&etag).unwrap_or_else(|_| HeaderValue::from_static("\"\""));
+            if if_none_match.as_deref() == Some(etag.as_str()) {
+                let mut response = StatusCode::NOT_MODIFIED.into_response();
+                response.headers_mut().insert(ETAG, etag_header);
+                response
+                    .headers_mut()
+                    .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+                return response;
+            }
+            let mut response = json_response(StatusCode::OK, &snapshot);
+            response.headers_mut().insert(ETAG, etag_header);
+            response
+                .headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            response
+        }
+        Ok(Err(crate::tools::ToolError::Failed(message))) => error(StatusCode::NOT_FOUND, &message),
+        Ok(Err(problem)) => internal(problem),
+        Err(join) => internal(join),
+    }
 }

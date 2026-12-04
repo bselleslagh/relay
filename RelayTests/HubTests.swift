@@ -197,6 +197,18 @@ final class HubTests: XCTestCase {
         XCTAssertEqual(rows.map { $0[3] }, NutritionCatalog.nutrients.map(\.unitLabel))
         XCTAssertEqual(rows.map { $0[0] == "writable" }, NutritionCatalog.nutrients.map(\.writable))
     }
+
+    func testPairingInviteParsesValidQRPayloadAndRejectsInvalidOnes() {
+        let valid = PairingInvite(raw: "relay://pair?url=https%3A%2F%2Fbens-macbook-pro.tail97bc9d.ts.net%3A8443&code=ABCD-EFGH")
+        XCTAssertEqual(valid?.server.url.absoluteString, "https://bens-macbook-pro.tail97bc9d.ts.net:8443")
+        XCTAssertEqual(valid?.code, "ABCD-EFGH")
+
+        // Rejects non-HTTPS, missing code, wrong scheme, or unrelated QR payloads
+        XCTAssertNil(PairingInvite(raw: "relay://pair?url=http%3A%2F%2F127.0.0.1%3A8787&code=ABCD-EFGH"))
+        XCTAssertNil(PairingInvite(raw: "relay://pair?url=https%3A%2F%2Fhub.example.ts.net%3A8443&code="))
+        XCTAssertNil(PairingInvite(raw: "https://example.com/pair?url=https%3A%2F%2Fhub.example.ts.net&code=ABCD-EFGH"))
+        XCTAssertNil(PairingInvite(raw: "relay://other?url=https%3A%2F%2Fhub.example.ts.net&code=ABCD-EFGH"))
+    }
 }
 
 extension URLRequest {

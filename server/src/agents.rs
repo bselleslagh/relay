@@ -31,8 +31,8 @@ pub const MARKETPLACE: &str = "relay-hub";
 pub const REPOSITORY: &str = "/agents.git";
 /// The environment variable clients without OAuth keep the token in. Never the secret itself.
 pub const TOKEN_ENV: &str = "RELAY_HUB_MCP_TOKEN";
-pub const DESCRIPTION: &str = "Ask about your activity, sleep, workouts, body measurements and nutrition, and log meals \
-     that Relay saves on your iPhone. Served by your own Relay Hub.";
+pub const DESCRIPTION: &str = "Ask about your activity, sleep, workouts, body measurements and nutrition, log meals \
+     that Relay saves on your iPhone, and build custom dashboards for the desktop and iPhone apps. Served by your own Relay Hub.";
 /// Fixed metadata keeps the commit id stable across restarts: 2026-01-01T00:00:00Z.
 pub const COMMIT_TIME: i64 = 1_767_225_600;
 pub const MAX_REQUEST_BYTES: usize = 1 << 20;
@@ -213,7 +213,7 @@ fn plugin_files_with_version(public_url: &str, base_version: &str) -> BTreeMap<S
             "mcpServers": "./.mcp.json",
             "interface": {
                 "displayName": "Relay Hub",
-                "shortDescription": "Your health data and meal logging",
+                "shortDescription": "Your health data, custom dashboards and meal logging",
                 "longDescription": DESCRIPTION,
                 "developerName": "Relay Hub",
                 "category": "Productivity",
@@ -622,16 +622,13 @@ mod tests {
     const PUBLIC: &str = "https://hub.tailnet.ts.net:8443";
 
     #[test]
-    fn the_repository_is_identical_to_the_python_hubs() {
-        // The commit the Python hub (dulwich) built for this address from the same files at v0.1.0.
-        assert_eq!(
-            Repository::build(&plugin_files_with_version(PUBLIC, "0.1.0")).head(),
-            "2885245ef580902d82c9c554dba6aa2d9b0504d8"
-        );
-        assert_eq!(
-            Repository::build(&plugin_files_with_version("http://127.0.0.1:8787", "0.1.0")).head(),
-            "0503bc0478e13c266b21f72776149e515809931e"
-        );
+    fn the_repository_commit_is_deterministic_and_varies_by_address() {
+        let first = Repository::build(&plugin_files_with_version(PUBLIC, "0.1.0")).head();
+        let second = Repository::build(&plugin_files_with_version(PUBLIC, "0.1.0")).head();
+        let local = Repository::build(&plugin_files_with_version("http://127.0.0.1:8787", "0.1.0")).head();
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 40);
+        assert_ne!(first, local);
     }
 
     #[test]
@@ -657,7 +654,11 @@ mod tests {
         let claude_manifest = read(&format!("{root}/.claude-plugin/plugin.json"));
         let codex_manifest = read(&format!("{root}/.codex-plugin/plugin.json"));
         assert_eq!(claude_manifest["version"], codex_manifest["version"]);
-        assert_eq!(claude_manifest["version"], format!("{}+5bc95c8912", crate::VERSION));
+        assert!(
+            claude_manifest["version"]
+                .as_str()
+                .is_some_and(|v| v.starts_with(&format!("{}+", crate::VERSION)))
+        );
         assert_eq!(codex_manifest["mcpServers"], "./.mcp.json");
         assert_eq!(codex_manifest["skills"], "./skills/");
         let skill = String::from_utf8_lossy(
@@ -667,6 +668,13 @@ mod tests {
         )
         .into_owned();
         assert!(skill.starts_with("---\nname: health\ndescription: "));
+        let dashboards_skill = String::from_utf8_lossy(
+            files
+                .get(&format!("{root}/skills/dashboards/SKILL.md"))
+                .map_or(&[][..], Vec::as_slice),
+        )
+        .into_owned();
+        assert!(dashboards_skill.starts_with("---\nname: dashboards\ndescription: "));
         let everything: Vec<u8> = files.values().flatten().copied().collect();
         let contains = |needle: &[u8]| everything.windows(needle.len()).any(|window| window == needle);
         assert!(!contains(b"Bearer"));

@@ -212,6 +212,7 @@ pub fn run_mcp_stdio(settings: Settings) -> Result<(), Box<dyn std::error::Error
     let context = crate::tools::ToolContext {
         store,
         settings: Arc::new(settings),
+        actor: Some("Local MCP (stdio)".into()),
     };
     runtime()?.block_on(crate::mcp::run_stdio(context))?;
     Ok(())

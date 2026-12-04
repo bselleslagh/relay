@@ -27,6 +27,7 @@ hex = "0.4"
 http-body-util = "0.1"
 indexmap = { version = "2", features = ["serde"] }
 jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
+qrcode = { version = "0.14", default-features = false }
 regex-lite = "0.1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

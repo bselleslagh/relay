@@ -178,6 +178,7 @@ impl Hub {
             tools: ToolContext {
                 store: self.store.clone(),
                 settings: settings.clone(),
+                actor: None,
             },
             settings,
             store: self.store,
@@ -204,6 +205,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/health", post(device_api::upload))
         .route("/v1/writes/pull", post(device_api::pull))
         .route("/v1/writes/{write_id}/ack", post(device_api::ack))
+        .route("/v1/dashboards", get(device_api::list_dashboards))
+        .route("/v1/dashboards/{dashboard_id}", get(device_api::get_dashboard))
         // MCP
         .route("/mcp", post(mcp_post).get(mcp_get).delete(mcp_delete))
         .route("/mcp/", post(mcp_post).get(mcp_get).delete(mcp_delete))
@@ -251,6 +254,14 @@ pub fn router(state: AppState) -> Router {
             .route("/web/api/desktop/window/minimize", post(desktop::minimize_window))
             .route("/web/api/desktop/window/close", post(desktop::close_window))
             .route("/web/api/desktop/window/drag", post(desktop::start_dragging))
+            .route(
+                "/web/api/oauth-handoff/{handoff_id}",
+                get(desktop::oauth_handoff_status),
+            )
+            .route(
+                "/web/api/oauth-handoff/{handoff_id}/focus",
+                post(desktop::oauth_handoff_focus),
+            )
             .route("/web/api/desktop/clients", get(desktop::mcp_clients))
             .route(
                 "/web/api/desktop/clients/{client_id}/install",
@@ -445,9 +456,10 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Body)
     if !allowed_mcp_origin(&state, &headers) {
         return text(StatusCode::FORBIDDEN, "Origin not allowed");
     }
-    if let Err(response) = authenticate_mcp(&state, &headers).await {
-        return response;
-    }
+    let caller = match authenticate_mcp(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
     let content_type = header(&headers, CONTENT_TYPE.as_str()).unwrap_or_default();
     if !content_type.to_ascii_lowercase().starts_with("application/json") {
         return text(StatusCode::BAD_REQUEST, "Invalid Content-Type header");
@@ -507,7 +519,11 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Body)
             );
         }
     }
-    let context = state.tools.clone();
+    let actor = match caller {
+        Caller::StaticToken => "MCP token".to_string(),
+        Caller::Agent(grant) => grant.name,
+    };
+    let context = state.tools.with_actor(actor);
     match blocking(move || mcp::handle_request(&context, id, &method, &params)).await {
         Ok(response) => json_response(StatusCode::OK, &response),
         Err(_) => mcp_error(

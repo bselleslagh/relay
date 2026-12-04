@@ -245,6 +245,16 @@ impl<R: Runtime> DesktopBackend for Backend<R> {
         Ok(())
     }
 
+    fn open_page(&self, page: &str) -> Result<(), String> {
+        let app = self.app.clone();
+        let target = page.to_string();
+        self.app
+            .run_on_main_thread(move || {
+                crate::app::show_dashboard(&app, Some(&target));
+            })
+            .map_err(|error| format!("Could not open the Relay Hub window: {error}"))
+    }
+
     fn mcp_clients(&self) -> Result<Value, String> {
         let paths = ClientPaths::discover()?;
         let mcp_url = format!("{}/mcp", self.public_url());

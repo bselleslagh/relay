@@ -33,6 +33,14 @@ final class AppModel {
     var onWiFi = true
     var writeAccess = WriteAccess.notDetermined
     var waitingForAccess = 0
+    var dashboardsSupported = true
+    var dashboards: [DashboardSummary] = []
+    var dashboardSnapshots: [String: DashboardSnapshot] = [:]
+    var selectedDashboardID: String?
+    var dashboardsLoading = false
+    var dashboardsError: String?
+    var pendingPairingInvite: PairingInvite?
+    var showingConnectionSheet = false
     /// Types Apple Health has not granted to Relay in this session.
     var notShared: Set<String> = []
     /// The requested types changed since the user last chose Health access, for example after an update.
@@ -44,6 +52,8 @@ final class AppModel {
     @ObservationIgnored private let wearablesVault: any WearablesCredentialStore
     @ObservationIgnored private let vault: any CredentialStore
     @ObservationIgnored private var disk: SyncStore?
+    @ObservationIgnored private var dashboardDisk: DashboardStore?
+    @ObservationIgnored private var lastDashboardsRevision: String?
     @ObservationIgnored private var work: Task<Bool, Never>?
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var monitor: NWPathMonitor?
@@ -77,6 +87,11 @@ final class AppModel {
             state.sentByGroup = [.activity: 684, .vitals: 348, .sleep: 28, .workouts: 1, .body: 223]
             state.initialScanCompleted = Set(entries.map(\.id))
             state.activity = [WriteActivity(id: "demo", title: "Chicken salad · 610 kcal", detail: "Saved to Apple Health", outcome: .saved, date: Date())]
+            if isHub {
+                dashboards = DemoDashboards.summaries
+                dashboardSnapshots = DemoDashboards.snapshots
+                selectedDashboardID = DemoDashboards.summaries.first?.id
+            }
             return
         }
         automatic = defaults.object(forKey: "automatic") as? Bool ?? true
@@ -140,6 +155,13 @@ final class AppModel {
             serverKind = ServerKind.restored(preferred: preferred, hasHub: hub != nil, hasWearables: legacy != nil)
             if isHub, let credentials = hub {
                 disk = try SyncStore(account: credentials, directory: diskDirectory)
+                dashboardDisk = try? DashboardStore(account: credentials, directory: diskDirectory)
+                if let cached = dashboardDisk?.load() {
+                    dashboards = cached.summaries
+                    dashboardSnapshots = cached.snapshots
+                    lastDashboardsRevision = cached.dashboardsRevision
+                    selectedDashboardID = cached.summaries.first?.id
+                }
                 serverText = credentials.server.url.absoluteString; deviceName = credentials.name; connected = true
             } else if !isHub, let credentials = legacy {
                 disk = try SyncStore(account: credentials, directory: diskDirectory)
@@ -184,6 +206,7 @@ final class AppModel {
                 try await client.check(server: server)
                 let credentials = try await client.pair(server: server, code: code, deviceName: UIDevice.current.name)
                 disk = try SyncStore(account: credentials, directory: diskDirectory); deviceName = credentials.name
+                dashboardDisk = try? DashboardStore(account: credentials, directory: diskDirectory)
             } else {
                 try await wearables.check(server: server)
                 let credentials = try await wearables.pair(server: server, code: code)
@@ -195,12 +218,22 @@ final class AppModel {
             serverText = server.url.absoluteString; defaults.set(serverText, forKey: "server")
             connected = true; serverReachable = true
             configureAutomatic()
+            if isHub { await refreshDashboards(force: true) }
             if healthRequested { _ = await sync() }
         } catch { errorMessage = friendly(error) }
     }
     func selectServerKind(_ kind: ServerKind) {
         guard !connected, !pairing, !busy, !isDemo else { return }
         serverKind = kind; errorMessage = nil; notShared = []
+    }
+    func handleIncomingURL(_ url: URL) {
+        guard !isDemo, let invite = PairingInvite(url: url) else { return }
+        if !connected && !pairing && !busy {
+            serverKind = .relayHub
+            errorMessage = nil
+        }
+        pendingPairingInvite = invite
+        showingConnectionSheet = true
     }
     func authorize() async {
         guard !isDemo else { return }
@@ -354,6 +387,9 @@ final class AppModel {
                 if isHub { try await client.markCaughtUp(wifiOnly: wifiOnly) }
             }
             try disk.save(state)
+            if isHub, !background || Date() < deadline.addingTimeInterval(-3) {
+                await refreshDashboards(force: false)
+            }
             BackgroundCoordinator.schedule(enabled: automatic)
             return typeIssues.isEmpty && state.pending == nil
         } catch is CancellationError {
@@ -485,11 +521,67 @@ final class AppModel {
         _ = await work?.value
         do {
             if isHub { try vault.clear() } else { try wearablesVault.clear() }
+            dashboardDisk?.clear(); dashboardDisk = nil
+            dashboards = []; dashboardSnapshots = [:]; selectedDashboardID = nil
+            lastDashboardsRevision = nil; dashboardsError = nil; dashboardsSupported = true
             connected = false; disk = nil; state = SyncState(); typeIssues = [:]; notShared = []
             healthNeedsReview = false; deviceName = ""; writeAccess = .notDetermined
             healthRequested = false; defaults.set(false, forKey: "healthRequested")
             serverReachable = nil; errorMessage = nil; waitingForAccess = 0; configureAutomatic()
         } catch { errorMessage = friendly(error) }
+    }
+    func selectDashboard(_ id: String) {
+        selectedDashboardID = id
+        guard !isDemo else { return }
+        Task { await fetchDashboardSnapshot(id: id) }
+    }
+    func refreshDashboards(force: Bool = false) async {
+        guard isHub, connected, !isDemo, !dashboardsLoading else { return }
+        dashboardsLoading = true; dashboardsError = nil
+        defer { dashboardsLoading = false }
+        do {
+            let listing = try await client.listDashboards(wifiOnly: wifiOnly)
+            dashboardsSupported = true
+            let changed = force || listing.dashboardsRevision != lastDashboardsRevision
+            dashboards = listing.dashboards
+            lastDashboardsRevision = listing.dashboardsRevision
+            let validIDs = Set(listing.dashboards.map(\.id))
+            dashboardSnapshots = dashboardSnapshots.filter { validIDs.contains($0.key) }
+            if selectedDashboardID == nil || !validIDs.contains(selectedDashboardID ?? "") {
+                selectedDashboardID = listing.dashboards.first?.id
+            }
+            if let activeID = selectedDashboardID, changed || dashboardSnapshots[activeID] == nil {
+                try await loadSnapshot(id: activeID)
+            }
+            persistDashboardCache()
+        } catch RelayError.server(404) {
+            // Older Relay Hub without custom dashboard routes: hide the tab gracefully.
+            dashboardsSupported = false
+        } catch {
+            dashboardsError = friendly(error)
+        }
+    }
+    private func fetchDashboardSnapshot(id: String) async {
+        guard isHub, connected, !isDemo else { return }
+        do {
+            try await loadSnapshot(id: id)
+            persistDashboardCache()
+        } catch {
+            dashboardsError = friendly(error)
+        }
+    }
+    private func loadSnapshot(id: String) async throws {
+        let etag = dashboardSnapshots[id]?.etag
+        if case .snapshot(let snapshot) = try await client.fetchDashboard(id: id, etag: etag, wifiOnly: wifiOnly) {
+            dashboardSnapshots[id] = snapshot
+        }
+    }
+    private func persistDashboardCache() {
+        dashboardDisk?.save(DashboardCache(
+            dashboardsRevision: lastDashboardsRevision,
+            summaries: dashboards,
+            snapshots: dashboardSnapshots
+        ))
     }
     func rescanHistory(window: HistoryWindow) async {
         guard !busy, !isDemo, let disk else { return }

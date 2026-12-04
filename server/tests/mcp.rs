@@ -292,7 +292,7 @@ async fn initialize_and_list_tools_like_fastmcp() -> TestResult {
         .await
         .json();
     let tools = tools["result"]["tools"].as_array().cloned().unwrap_or_default();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), relay_hub::tools::TOOL_NAMES.len());
     let log_meal = &tools[0];
     assert_eq!(log_meal["name"], "log_meal");
     assert_eq!(log_meal["title"], "Log a meal");

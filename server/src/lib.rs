@@ -12,6 +12,7 @@ pub mod app;
 pub mod assets;
 pub mod cli;
 pub mod config;
+pub mod dashboards;
 pub mod desktop;
 pub mod device_api;
 pub mod http;

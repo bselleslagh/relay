@@ -57,7 +57,25 @@ pub fn mcp_install(mcp_url: &str) -> Value {
     let cursor_b64 = STANDARD.encode(serde_json::to_string(&cursor_server).unwrap_or_default());
     let vscode_payload =
         serde_json::to_string(&json!({"name": PLUGIN, "type": "http", "url": mcp_url})).unwrap_or_default();
+    let quoted_url = shell_quote(mcp_url);
     json!({
+        "claude_code": {
+            "command": format!("claude mcp add --transport http --scope user {PLUGIN} {quoted_url}"),
+            "config": pretty(&json!({"mcpServers": {PLUGIN: {"type": "http", "url": mcp_url}}})),
+        },
+        "codex": {
+            "command": format!("codex mcp add {PLUGIN} --url {quoted_url}"),
+            "config": format!("[mcp_servers.{PLUGIN}]\nurl = \"{mcp_url}\""),
+        },
+        "antigravity": {
+            "config": pretty(&json!({"mcpServers": {PLUGIN: {"url": mcp_url}}})),
+        },
+        "grok_bot": {
+            "connectors_url": "https://grok.com/connectors",
+            "command": format!("grok mcp add --transport http {PLUGIN} {quoted_url}"),
+            "config": format!("[mcp_servers.{PLUGIN}]\nurl = \"{mcp_url}\""),
+            "chat_prompt": format!("Add a custom MCP server named {PLUGIN} at {mcp_url}"),
+        },
         "cursor": {
             "deeplink": format!("cursor://anysphere.cursor-deeplink/mcp/install?name={}&config={}", quote(PLUGIN), quote(&cursor_b64)),
             "config": pretty(&json!({"mcpServers": {PLUGIN: cursor_server}})),
@@ -67,7 +85,7 @@ pub fn mcp_install(mcp_url: &str) -> Value {
             "config": pretty(&json!({"servers": {PLUGIN: {"type": "http", "url": mcp_url}}})),
         },
         "gemini_cli": {
-            "command": format!("gemini mcp add --transport http --scope user {PLUGIN} {}", shell_quote(mcp_url)),
+            "command": format!("gemini mcp add --transport http --scope user {PLUGIN} {quoted_url}"),
             "config": pretty(&json!({"mcpServers": {PLUGIN: {"httpUrl": mcp_url}}})),
         },
         "windsurf": {

@@ -83,6 +83,63 @@ impl DesktopBackend for Preview {
         println!("restart");
         Ok(())
     }
+
+    fn mcp_clients(&self) -> Result<Value, String> {
+        Ok(json!({
+            "clients": [
+                {
+                    "id": "claude_desktop",
+                    "name": "Claude Desktop",
+                    "detected": true,
+                    "installed": false,
+                    "up_to_date": false,
+                    "config_path": "~/Library/Application Support/Claude/claude_desktop_config.json",
+                    "auth": "local",
+                    "note": "Quit and reopen Claude Desktop after installing. No sign-in or expiry.",
+                },
+                {
+                    "id": "claude_code",
+                    "name": "Claude Code",
+                    "detected": true,
+                    "installed": false,
+                    "up_to_date": false,
+                    "config_path": "~/.claude.json",
+                    "auth": "token",
+                    "note": "Ready in new Claude Code sessions. Stays authenticated for 1+ year.",
+                },
+                {
+                    "id": "codex",
+                    "name": "Codex",
+                    "detected": true,
+                    "installed": false,
+                    "up_to_date": false,
+                    "config_path": "~/.codex/config.toml",
+                    "auth": "token",
+                    "note": "Ready in Codex CLI and Codex app. Stays authenticated for 1+ year.",
+                },
+                {
+                    "id": "antigravity",
+                    "name": "AntiGravity",
+                    "detected": true,
+                    "installed": false,
+                    "up_to_date": false,
+                    "config_path": "~/.gemini/config/mcp_config.json",
+                    "auth": "token",
+                    "note": "Open MCP Servers in AntiGravity to see Relay Hub. Stays authenticated for 1+ year.",
+                },
+                {
+                    "id": "grok_cli",
+                    "name": "Grok CLI",
+                    "detected": true,
+                    "installed": false,
+                    "up_to_date": false,
+                    "config_path": "~/.grok/config.toml",
+                    "auth": "token",
+                    "note": "Ready in Grok CLI (~/.grok/config.toml). Stays authenticated for 1+ year.",
+                },
+            ]
+        }))
+    }
 }
 
 #[tokio::main]

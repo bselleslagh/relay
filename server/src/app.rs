@@ -219,6 +219,7 @@ pub fn router(state: AppState) -> Router {
         .route("/web/api/tools/{tool}", post(web::call_tool))
         .route("/web/api/stats", get(web::stats))
         .route("/web/api/agents", get(web::agents))
+        .route("/web/api/agents/tokens", post(web::create_agent_token))
         .route("/web/api/agents/{grant_id}/revoke", post(web::revoke_agent))
         .route(
             "/web/api/connect/{request_id}",
@@ -260,6 +261,15 @@ pub fn router(state: AppState) -> Router {
             .route(
                 "/web/api/oauth-handoff/{handoff_id}/focus",
                 post(desktop::oauth_handoff_focus),
+            )
+            .route("/web/api/desktop/clients", get(desktop::mcp_clients))
+            .route(
+                "/web/api/desktop/clients/{client_id}/install",
+                post(desktop::install_mcp_client),
+            )
+            .route(
+                "/web/api/desktop/clients/{client_id}/uninstall",
+                post(desktop::uninstall_mcp_client),
             );
     }
     if state.oauth.is_some() {
@@ -403,10 +413,21 @@ async fn authenticate_mcp(state: &AppState, headers: &HeaderMap) -> Result<Calle
     }
     let expected = state.settings.mcp_token.as_bytes();
     if !expected.is_empty() && crate::secrets::constant_time_eq(token.as_bytes(), expected) {
-        Ok(Caller::StaticToken)
-    } else {
-        Err(unauthorized(state, true))
+        return Ok(Caller::StaticToken);
     }
+    if token.starts_with("rha_") {
+        let store = state.store.clone();
+        return match blocking(move || store.authenticate_agent(&token)).await {
+            Ok(Ok(Some(grant))) => Ok(Caller::Agent(grant)),
+            Ok(Ok(None)) => Err(unauthorized(state, true)),
+            Ok(Err(problem)) => {
+                tracing::error!("could not check an MCP token: {problem}");
+                Err(StatusCode::INTERNAL_SERVER_ERROR.into_response())
+            }
+            Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        };
+    }
+    Err(unauthorized(state, true))
 }
 
 /// MCP Streamable HTTP DNS-rebinding defense: if a browser sends `Origin`, allow only loopback or this hub's origin.

@@ -5,6 +5,7 @@
 
 pub mod app;
 pub mod backend;
+pub mod clients;
 pub mod config;
 pub mod hub;
 pub mod tailscale;

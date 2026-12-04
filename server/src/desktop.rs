@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 use crate::app::{AppState, blocking};
 use crate::http::{header, read_json};
 use crate::secrets::{constant_time_eq, format_code};
-use crate::store::CodeKind;
-use crate::time::iso_utc;
+use crate::store::{AGENT_IDLE_SECONDS, CodeKind};
+use crate::time::{DAY, iso_utc};
 use crate::web::{Viewer, desktop_cookie, failure, no_store, refuse_cross_site, require_viewer};
 
 /// What the desktop app does for the dashboard. Every method may block; the hub calls them off the async runtime.
@@ -89,6 +89,18 @@ pub trait DesktopBackend: Send + Sync + 'static {
     fn open_page(&self, page: &str) -> Result<(), String> {
         let _ = page;
         Err("Desktop window is not available.".into())
+    }
+    /// Inspect local MCP clients on this computer (Claude Desktop, Claude Code, Codex, AntiGravity, Grok CLI).
+    fn mcp_clients(&self) -> Result<Value, String> {
+        Ok(json!({ "clients": [] }))
+    }
+    /// Install or update `relay-hub` in a local MCP client's config file.
+    fn install_mcp_client(&self, _client_id: &str, _token: Option<&str>) -> Result<Value, String> {
+        Err("One-click local installation is only available in the Relay Hub desktop app.".into())
+    }
+    /// Remove `relay-hub` from a local MCP client's config file.
+    fn uninstall_mcp_client(&self, _client_id: &str) -> Result<Value, String> {
+        Err("One-click local uninstallation is only available in the Relay Hub desktop app.".into())
     }
 }
 
@@ -749,6 +761,102 @@ pub async fn oauth_handoff_focus(
         backend.open_page(&page).map(|()| json!({"ok": true}))
     })
     .await
+}
+
+fn desktop_client_meta(client_id: &str) -> Option<(&'static str, bool)> {
+    match client_id {
+        "claude_desktop" => Some(("Claude Desktop", false)),
+        "claude_code" => Some(("Claude Code", true)),
+        "codex" => Some(("Codex", true)),
+        "antigravity" => Some(("AntiGravity", true)),
+        "grok_cli" => Some(("Grok CLI", true)),
+        _ => None,
+    }
+}
+
+pub async fn mcp_clients(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match desktop_viewer(&state, &headers, false).await {
+        Ok(backend) => action(backend, |backend| backend.mcp_clients()).await,
+        Err(response) => response,
+    }
+}
+
+pub async fn install_mcp_client(
+    State(state): State<AppState>,
+    Path(client_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let backend = match desktop_viewer(&state, &headers, true).await {
+        Ok(backend) => backend,
+        Err(response) => return response,
+    };
+    let Some((display_name, needs_token)) = desktop_client_meta(&client_id) else {
+        return failure(StatusCode::BAD_REQUEST, "Unknown MCP client.");
+    };
+    let store = state.store.clone();
+    match blocking(move || -> Result<Value, String> {
+        let created = if needs_token {
+            Some(
+                store
+                    .create_direct_agent_token(display_name)
+                    .map_err(|error| error.to_string())?,
+            )
+        } else {
+            None
+        };
+        let token_str = created.as_ref().map(|item| item.token.as_str());
+        match backend.install_mcp_client(&client_id, token_str) {
+            Ok(client) => {
+                let mut body = json!({ "ok": true, "client": client });
+                if let Some(created) = created {
+                    let _ = store.revoke_other_direct_tokens(&created.name, &created.id);
+                    body["expires_at"] = json!(created.expires_at);
+                    body["expires_in_days"] = json!(AGENT_IDLE_SECONDS / DAY);
+                }
+                Ok(body)
+            }
+            Err(message) => {
+                if let Some(created) = created {
+                    let _ = store.revoke_agent_grant(&created.id);
+                }
+                Err(message)
+            }
+        }
+    })
+    .await
+    {
+        Ok(Ok(value)) => ok(&value),
+        Ok(Err(message)) => failure(StatusCode::BAD_REQUEST, &message),
+        Err(join) => internal(join),
+    }
+}
+
+pub async fn uninstall_mcp_client(
+    State(state): State<AppState>,
+    Path(client_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let backend = match desktop_viewer(&state, &headers, true).await {
+        Ok(backend) => backend,
+        Err(response) => return response,
+    };
+    let Some((display_name, needs_token)) = desktop_client_meta(&client_id) else {
+        return failure(StatusCode::BAD_REQUEST, "Unknown MCP client.");
+    };
+    let store = state.store.clone();
+    match blocking(move || -> Result<Value, String> {
+        let client = backend.uninstall_mcp_client(&client_id)?;
+        if needs_token {
+            let _ = store.revoke_other_direct_tokens(display_name, "");
+        }
+        Ok(json!({ "ok": true, "client": client }))
+    })
+    .await
+    {
+        Ok(Ok(value)) => ok(&value),
+        Ok(Err(message)) => failure(StatusCode::BAD_REQUEST, &message),
+        Err(join) => internal(join),
+    }
 }
 
 #[cfg(test)]

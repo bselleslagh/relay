@@ -1366,6 +1366,7 @@ mod tests {
         assert!(is_loopback("http://[::1]:5555/cb"));
         assert!(!is_loopback("https://127.0.0.1/cb"));
         assert!(is_https_redirect("https://connector.example.com/oauth/callback"));
+        assert!(is_https_redirect("https://grok.com/connectors-oauth-exchange-code/"));
         assert!(!is_https_redirect("https://connector.example.com/cb#frag"));
         assert!(!is_https_redirect("https://user:pass@connector.example.com/cb"));
         assert!(is_allowed_redirect("https://connector.example.com/oauth/callback"));

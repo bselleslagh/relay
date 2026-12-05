@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/bselleslagh/relay/compare/v0.2.1...v0.3.0) (2026-12-05)
+
+
+### Features
+
+* **desktop:** check for updates automatically and install them in one click ([#10](https://github.com/bselleslagh/relay/issues/10)) ([0800adb](https://github.com/bselleslagh/relay/commit/0800adb467931eabae7e89925cc4eebacb38ef20))
+
 ## [0.2.1](https://github.com/bselleslagh/relay/compare/v0.2.0...v0.2.1) (2026-12-05)
 
 

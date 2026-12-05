@@ -69,7 +69,9 @@ You need Rust 1.88 or later and the platform's WebView:
 - **Linux:** `webkit2gtk-4.1`, `libayatana-appindicator3` (tray), `librsvg2`, `openssl`, `pkg-config` and a C compiler
   (on Debian/Ubuntu: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev build-essential`).
 - **macOS:** the Xcode command line tools.
-- **Windows:** the Microsoft C++ build tools; WebView2 ships with Windows 10 and 11.
+- **Windows:** the Microsoft C++ build tools; WebView2 ships with Windows 10 and 11. The repository's
+  `.cargo/config.toml` links the Visual C++ runtime into the app, so the installed app does not need the Visual C++
+  Redistributable.
 
 ```sh
 cargo build -p relay-desktop --release   # target/release/relay-desktop

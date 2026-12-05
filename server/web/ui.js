@@ -94,6 +94,7 @@ const ICONS = {
   hourglass: [["path", { d: "M7 3.5h10M7 20.5h10M8 3.5c0 4 4 5.5 4 8.5s-4 4.5-4 8.5M16 3.5c0 4-4 5.5-4 8.5s4 4.5 4 8.5" }]],
   trash: [["path", { d: "M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13" }]],
   refresh: [["path", { d: "M19.5 12A7.5 7.5 0 1 1 17 6.4M17.5 2.8v3.9h-3.9" }]],
+  download: [["path", { d: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14" }]],
   logout: [["path", { d: "M14.5 4.5h-8a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8M10 12h10.5M17 8.5l3.5 3.5-3.5 3.5" }]],
   phone: [["rect", { x: 7, y: 2.5, width: 10, height: 19, rx: 2.6 }], ["path", { d: "M11 5.2h2" }]],
   browser: [["rect", { x: 3, y: 4.5, width: 18, height: 15, rx: 2.5 }], ["path", { d: "M3 8.8h18" }]],

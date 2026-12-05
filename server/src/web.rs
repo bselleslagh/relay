@@ -533,6 +533,7 @@ pub async fn stats(State(state): State<AppState>, headers: HeaderMap) -> Respons
             .as_ref()
             .and_then(|info| info["launch_at_login"].as_bool())
             .unwrap_or(false);
+        let update = desktop_backend.as_ref().map(|backend| backend.update_status());
         let db_path = store.path();
         let db_main = file_size(db_path);
         let db_wal = file_size(&std::path::PathBuf::from(format!("{}-wal", db_path.display())));
@@ -562,6 +563,7 @@ pub async fn stats(State(state): State<AppState>, headers: HeaderMap) -> Respons
             "running": running,
             "run_in_background": run_in_background,
             "launch_at_login": launch_at_login,
+            "update": update,
             "uptime_seconds": uptime_seconds,
             "started_at": started_at,
             "requests": requests,

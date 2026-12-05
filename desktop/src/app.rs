@@ -19,6 +19,7 @@ use crate::backend::Backend;
 use crate::config::{self, DesktopConfig};
 use crate::hub::{Desktop, State};
 use crate::tailscale::Report;
+use crate::updates::{self, Offer, Updates};
 
 pub const LOG_FILE: &str = "relay-hub.log";
 pub(crate) const WINDOW: &str = "main";
@@ -123,7 +124,9 @@ fn setup(app: &AppHandle, data_dir: std::path::PathBuf) -> Result<(), Box<dyn st
     }
     let desktop = Desktop::new(data_dir, config)?;
     app.manage(desktop.clone());
-    build_tray(app, &desktop)?;
+    let updates = Updates::new();
+    app.manage(updates.clone());
+    build_tray(app, &desktop, &updates)?;
     let backend = Arc::new(Backend::new(app.clone(), desktop.clone()));
     match tauri::async_runtime::block_on(desktop.start(backend.clone())) {
         Ok(()) => {
@@ -137,6 +140,7 @@ fn setup(app: &AppHandle, data_dir: std::path::PathBuf) -> Result<(), Box<dyn st
         Err(message) => open_problem(app, &message)?,
     }
     watch_tailscale(desktop.clone(), backend);
+    updates::watch(app.clone(), updates);
     // Logging out, or a service manager stopping the app: stop the hub cleanly, as Quit does.
     let quitting = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -173,7 +177,55 @@ fn watch_tailscale(desktop: Arc<Desktop>, backend: Arc<Backend<Wry>>) {
     });
 }
 
-fn build_tray(app: &AppHandle, desktop: &Arc<Desktop>) -> tauri::Result<()> {
+/// The tray's update item: check, install the version found, or show that it is installing.
+fn show_offer<R: Runtime>(item: &MenuItem<R>, offer: &Offer) {
+    let (text, enabled) = match offer {
+        Offer::Nothing => ("Check for Updates…".to_string(), true),
+        Offer::Ready(version) => (format!("Install Update v{version}"), true),
+        Offer::Installing(version) => (format!("Installing v{version}…"), false),
+    };
+    let _ = item.set_text(text);
+    let _ = item.set_enabled(enabled);
+}
+
+/// The tray's update item was clicked: install what is waiting, or check now and say what was found.
+fn update_clicked(app: &AppHandle, item: MenuItem<Wry>) {
+    let (Some(desktop), Some(updates)) = (app.try_state::<Arc<Desktop>>(), app.try_state::<Arc<Updates>>()) else {
+        return;
+    };
+    let (desktop, updates) = (desktop.inner().clone(), updates.inner().clone());
+    match updates.offer() {
+        Offer::Ready(_) => {
+            let backend = Arc::new(Backend::new(app.clone(), desktop.clone()));
+            if let Err(message) = updates.install(app, desktop, backend) {
+                tracing::warn!("{message}");
+            }
+        }
+        Offer::Nothing => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = item.set_text("Checking for Updates…");
+                let _ = item.set_enabled(false);
+                let answer = match updates.check(&app).await {
+                    Ok(Some(_)) => None,
+                    Ok(None) => Some("Relay Hub Is Up to Date"),
+                    Err(message) => {
+                        tracing::warn!("{message}");
+                        Some("Could Not Check for Updates")
+                    }
+                };
+                if let Some(answer) = answer {
+                    let _ = item.set_text(answer);
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                show_offer(&item, &updates.offer());
+            });
+        }
+        Offer::Installing(_) => {}
+    }
+}
+
+fn build_tray(app: &AppHandle, desktop: &Arc<Desktop>, updates: &Arc<Updates>) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", desktop.state().label(), false, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open Dashboard", true, None::<&str>)?;
     let pair = MenuItem::with_id(app, "pair", "Pair iPhone…", true, None::<&str>)?;
@@ -189,6 +241,8 @@ fn build_tray(app: &AppHandle, desktop: &Arc<Desktop>) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let update = MenuItem::with_id(app, "update", "Check for Updates…", true, None::<&str>)?;
+    show_offer(&update, &updates.offer());
     let quit = MenuItem::with_id(app, "quit", "Quit Relay Hub", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
@@ -200,6 +254,7 @@ fn build_tray(app: &AppHandle, desktop: &Arc<Desktop>) -> tauri::Result<()> {
             &copy,
             &PredefinedMenuItem::separator(app)?,
             &toggle,
+            &update,
             &quit,
         ],
     )?;
@@ -213,14 +268,17 @@ fn build_tray(app: &AppHandle, desktop: &Arc<Desktop>) -> tauri::Result<()> {
             "Start Server"
         });
     });
+    let offered = update.clone();
+    updates.on_change(move |offer| show_offer(&offered, offer));
     TrayIconBuilder::with_id("relay-hub")
         .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
         .tooltip("Relay Hub")
         .menu(&menu)
         // Windows convention: click opens the app, right-click shows the menu.
         .show_menu_on_left_click(!cfg!(windows))
-        .on_menu_event(|app, event| match event.id().as_ref() {
+        .on_menu_event(move |app, event| match event.id().as_ref() {
             "open" => show_dashboard(app, None),
+            "update" => update_clicked(app, update.clone()),
             "pair" => show_dashboard(app, Some(SETUP_PAGE)),
             "copy" => {
                 if let Some(desktop) = app.try_state::<Arc<Desktop>>() {

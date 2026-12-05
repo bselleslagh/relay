@@ -9,6 +9,7 @@ pub mod clients;
 pub mod config;
 pub mod hub;
 pub mod tailscale;
+pub mod updates;
 
 pub use app::run;
 

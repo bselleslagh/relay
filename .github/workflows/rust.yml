@@ -5,9 +5,9 @@ name: Rust
 on:
   push:
     branches: [main]
-    paths: ["server/**", "desktop/**", "Cargo.toml", "Cargo.lock", "rustfmt.toml", ".github/workflows/rust.yml"]
+    paths: ["server/**", "desktop/**", ".cargo/**", "Cargo.toml", "Cargo.lock", "rustfmt.toml", ".github/workflows/rust.yml"]
   pull_request:
-    paths: ["server/**", "desktop/**", "Cargo.toml", "Cargo.lock", "rustfmt.toml", ".github/workflows/rust.yml"]
+    paths: ["server/**", "desktop/**", ".cargo/**", "Cargo.toml", "Cargo.lock", "rustfmt.toml", ".github/workflows/rust.yml"]
 
 permissions:
   contents: read
@@ -52,6 +52,16 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --release -p relay-desktop
+      - name: Check the Windows app needs no Visual C++ runtime DLLs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1 -ExpandProperty FullName
+          $deps = & $dumpbin /nologo /dependents target\release\relay-desktop.exe | Out-String
+          Write-Output $deps
+          if ($deps -notmatch '(?i)kernel32\.dll') { throw "dumpbin did not list relay-desktop.exe's DLLs" }
+          if ($deps -match '(?i)vcruntime|msvcp|api-ms-win-crt') { throw "relay-desktop.exe links the Visual C++ runtime as a DLL" }
 
   docker:
     runs-on: ubuntu-latest

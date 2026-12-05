@@ -1,0 +1,5 @@
+# Link the Visual C++ runtime into Windows builds, so relay-desktop.exe and relay-hub.exe start on computers without
+# the Visual C++ Redistributable instead of failing with "VCRUNTIME140_1.dll was not found". The C code that crates
+# compile with `cc` (SQLite, ring) follows this flag too. The Rust workflow checks the built app imports no runtime DLL.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

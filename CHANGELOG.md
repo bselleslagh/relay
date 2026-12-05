@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1](https://github.com/bselleslagh/relay/compare/v0.2.0...v0.2.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **desktop:** link the Visual C++ runtime statically on Windows ([#9](https://github.com/bselleslagh/relay/issues/9)) ([6bd1a32](https://github.com/bselleslagh/relay/commit/6bd1a32cea4129aed04ff5da01bd2b641659ff7e))
+* **ios:** bump iOS version to 1.0.1 (4) and set export compliance flag ([#7](https://github.com/bselleslagh/relay/issues/7)) ([f66d204](https://github.com/bselleslagh/relay/commit/f66d20403f251bef864dcb8e889fd22d54018eeb))
+
 ## [0.2.0](https://github.com/bselleslagh/relay/compare/v0.1.0...v0.2.0) (2026-12-04)
 
 

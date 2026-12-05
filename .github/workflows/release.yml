@@ -214,7 +214,7 @@ jobs:
             - **Windows:** `.msi` or `-setup.exe` installer.
             - **Linux:** `.AppImage`, `.deb`, or `.rpm` package.
 
-            Installed desktop apps check for future updates automatically from the **Server** tab.
+            Relay Hub checks for updates by itself and offers them in the dashboard and the tray menu: one click installs them.
           releaseDraft: ${{ needs.prepare.outputs.draft == 'true' }}
           prerelease: false
           includeUpdaterJson: true

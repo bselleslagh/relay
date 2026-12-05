@@ -16,10 +16,11 @@ const scroller = document.getElementById("scroller");
 const tabs = document.getElementById("tabs");
 const topbar = document.getElementById("topbar");
 const refreshButton = document.getElementById("refresh");
+const updateButton = document.getElementById("update");
 const windowControls = document.getElementById("window-controls");
 const minimizeButton = document.getElementById("window-minimize");
 const closeButton = document.getElementById("window-close");
-const state = { session: null, types: null, path: null, tab: null, depth: 0, renderedAt: 0 };
+const state = { session: null, types: null, path: null, tab: null, depth: 0, renderedAt: 0, update: null, onUpdate: null };
 
 class SignedOut extends Error {}
 
@@ -897,6 +898,43 @@ function mealDialog(day, onLogged) {
   name.focus();
 }
 
+// Desktop updates: the app checks GitHub in the background; the top bar offers what it found, one click installs it.
+
+let updateTimer = null;
+
+function showUpdate(update) {
+  const previous = state.update;
+  state.update = update || null;
+  if (previous?.installing && update && !update.installing && update.error) toast(update.error);
+  const ready = isDesktop() && Boolean(update?.available && update.version);
+  updateButton.hidden = !ready;
+  state.onUpdate?.(state.update);
+  clearTimeout(updateTimer);
+  if (!ready) return;
+  updateButton.disabled = Boolean(update.installing);
+  updateButton.replaceChildren(icon("download"), update.installing ? `Installing v${update.version}…` : `Update to v${update.version}`);
+  updateButton.title = update.installing
+    ? "Relay Hub restarts when the update is installed."
+    : `Install Relay Hub v${update.version} and restart`;
+  // Follow the installation, so a failed one gives its button back.
+  if (update.installing) updateTimer = setTimeout(loadUpdate, 5000);
+}
+
+async function loadUpdate() {
+  if (!isDesktop()) return;
+  try {
+    showUpdate(await desktopApi("/updates"));
+  } catch {
+    // Keep what is shown: the hub may be restarting into the update, and pages handle signing out themselves.
+  }
+}
+
+async function installUpdate(version) {
+  await desktopApi("/updates/install", {});
+  showUpdate({ ...state.update, available: true, version, installing: true });
+  toast(`Installing Relay Hub v${version}. It restarts when the update is in place.`);
+}
+
 // Server statistics
 
 async function serverView() {
@@ -1034,19 +1072,34 @@ async function serverView() {
     ? (() => {
       const button = h("button", { class: "row-action", type: "button" }, "Check updates");
       let availableVersion = null;
+      // The app checks in the background, so an update it found is ready to install straight away.
+      const offer = (update) => {
+        availableVersion = update?.available && update.version ? update.version : null;
+        button.classList.toggle("primary", Boolean(availableVersion));
+        button.disabled = Boolean(update?.installing);
+        button.textContent = update?.installing ? "Installing…" : availableVersion ? `Install v${availableVersion}` : "Check updates";
+      };
+      offer(stats.update);
+      // Follow the top bar's button, which installs the same update.
+      state.onUpdate = (update) => { if (button.isConnected) offer(update); };
+      showUpdate(stats.update);
       button.addEventListener("click", () => desktopAction(button, async () => {
         if (availableVersion) {
           button.textContent = "Installing…";
-          await desktopApi("/updates/install", {});
-          toast(`Updating to v${availableVersion} — Relay Hub is restarting…`);
+          try {
+            await installUpdate(availableVersion);
+          } catch (error) {
+            offer(state.update);
+            throw error;
+          }
           return;
         }
         button.textContent = "Checking…";
         try {
           const result = await desktopApi("/updates/check", {});
+          showUpdate(result);
           if (result.available && result.version) {
-            availableVersion = result.version;
-            button.textContent = `Install v${result.version}`;
+            offer(result);
             toast(`Relay Hub v${result.version} is available. Click Install to update.`);
           } else {
             button.textContent = "Up to date";
@@ -1057,7 +1110,7 @@ async function serverView() {
           button.textContent = "Check updates";
           throw error;
         }
-      }));
+      }).then(() => { button.disabled = Boolean(state.update?.installing); }));
       return button;
     })()
     : null;
@@ -2079,6 +2132,7 @@ function showSignIn(message, linkCode) {
   state.types = null;
   tabs.hidden = true;
   refreshButton.hidden = true;
+  updateButton.hidden = true;
   hideTooltip();
   const input = h("input", {
     class: "code-input", id: "code", name: "code", required: true, autocomplete: "one-time-code", maxlength: 9,
@@ -2130,6 +2184,7 @@ function showSignIn(message, linkCode) {
 async function desktopHandoffView(handoffId) {
   tabs.hidden = true;
   refreshButton.hidden = true;
+  updateButton.hidden = true;
   hideTooltip();
   const title = h("h1", { text: "Approve in Relay Hub" });
   const lead = h("p", { text: "Relay Hub opened on your computer so you can approve this connection without entering a code." });
@@ -2344,11 +2399,27 @@ function enter() {
   tabs.hidden = false;
   refreshButton.hidden = false;
   render();
+  loadUpdate();
 }
 
 async function start() {
   refreshButton.append(icon("refresh"));
   refreshButton.addEventListener("click", refresh);
+  updateButton.addEventListener("click", async () => {
+    const version = state.update?.version;
+    if (!version || state.update.installing) return;
+    updateButton.disabled = true;
+    try {
+      await installUpdate(version);
+    } catch (error) {
+      updateButton.disabled = false;
+      if (error instanceof SignedOut) return showSignIn();
+      toast(error.message);
+    }
+    return undefined;
+  });
+  // The app checks GitHub shortly after launch and every few hours; show what it found within a minute.
+  setInterval(() => { if (state.session && !document.hidden) loadUpdate(); }, 60_000);
   minimizeButton.append(icon("minimize"));
   minimizeButton.addEventListener("click", () => desktopApi("/window/minimize", {}).catch(() => {}));
   closeButton.append(icon("close"));
@@ -2373,7 +2444,10 @@ async function start() {
   window.addEventListener("hashchange", render);
   // Relay uploads every 90 seconds while it is open: show fresh numbers when you come back to the page.
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && state.session && Date.now() - state.renderedAt > 60_000) refresh();
+    if (!document.hidden && state.session && Date.now() - state.renderedAt > 60_000) {
+      refresh();
+      loadUpdate();
+    }
   });
   // Desktop OAuth handoff (#/approve/<handoff_id>): browser waits while the user clicks Allow in Relay Hub.
   const handoff = location.hash.match(/^#\/approve\/([A-Za-z0-9_-]{16,80})$/);

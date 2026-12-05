@@ -92,6 +92,9 @@ impl DesktopBackend for Backend {
         self.record(format!("autostart {enabled}"));
         Ok(())
     }
+    fn update_status(&self) -> Value {
+        json!({"available": true, "version": "0.2.0", "current_version": "0.1.0", "installing": false})
+    }
     fn check_update(&self) -> Result<Value, String> {
         self.record("check_update".into());
         Ok(json!({"available": true, "version": "0.2.0", "current_version": "0.1.0"}))
@@ -274,6 +277,8 @@ async fn browsers_keep_their_strict_cookie_and_cannot_use_desktop_endpoints() ->
     assert!(session.get("desktop").is_none());
     let refused = browser.get("/web/api/desktop").await;
     assert_eq!(refused.code(), 403);
+    assert_eq!(browser.get("/web/api/desktop/updates").await.code(), 403);
+    assert_eq!(browser.get("/web/api/stats").await.json()["update"], Value::Null);
     assert_eq!(
         browser
             .post_json("/web/api/desktop/pairing-code", json!({}), &[WEB])
@@ -427,6 +432,9 @@ async fn the_window_runs_desktop_actions() -> TestResult {
             .json()["launch_at_login"],
         true
     );
+    // The background check's answer, without asking GitHub again; the Server screen gets it with its stats.
+    assert_eq!(window.get("/web/api/desktop/updates").await.json()["version"], "0.2.0");
+    assert_eq!(window.get("/web/api/stats").await.json()["update"]["available"], true);
     assert_eq!(
         window
             .post_json("/web/api/desktop/updates/check", json!({}), &[WEB])

@@ -58,14 +58,20 @@ pub trait DesktopBackend: Send + Sync + 'static {
         let _ = enabled;
         Ok(())
     }
-    /// Check GitHub Releases for a newer signed desktop version.
-    fn check_update(&self) -> Result<Value, String> {
-        Ok(json!({
+    /// What the app's background update check last found, without asking GitHub again: `available`, `version`,
+    /// `current_version`, `installing`, `checked_at` and `error`.
+    fn update_status(&self) -> Value {
+        json!({
             "available": false,
             "current_version": crate::VERSION,
-        }))
+            "installing": false,
+        })
     }
-    /// Download, verify and install an available desktop update, then restart the app.
+    /// Check GitHub Releases now for a newer signed desktop version; answers like [`Self::update_status`].
+    fn check_update(&self) -> Result<Value, String> {
+        Ok(self.update_status())
+    }
+    /// Start downloading, verifying and installing the update that was found; the app restarts into it.
     fn install_update(&self) -> Result<(), String> {
         Err("In-app updates are only available in the desktop app.".into())
     }
@@ -650,6 +656,13 @@ pub async fn set_launch_at_login(State(state): State<AppState>, headers: HeaderM
             .map(|()| json!({"ok": true, "launch_at_login": enabled}))
     })
     .await
+}
+
+pub async fn update_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match desktop_viewer(&state, &headers, false).await {
+        Ok(backend) => action(backend, |backend| Ok(backend.update_status())).await,
+        Err(response) => response,
+    }
 }
 
 pub async fn check_update(State(state): State<AppState>, headers: HeaderMap) -> Response {

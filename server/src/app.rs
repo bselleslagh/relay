@@ -248,6 +248,7 @@ pub fn router(state: AppState) -> Router {
             .route("/web/api/desktop/start", post(desktop::start_server))
             .route("/web/api/desktop/background", post(desktop::set_run_in_background))
             .route("/web/api/desktop/autostart", post(desktop::set_launch_at_login))
+            .route("/web/api/desktop/updates", get(desktop::update_status))
             .route("/web/api/desktop/updates/check", post(desktop::check_update))
             .route("/web/api/desktop/updates/install", post(desktop::install_update))
             .route("/web/api/desktop/quit", post(desktop::quit_app))

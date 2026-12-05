@@ -8,12 +8,12 @@ use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
-use tauri_plugin_updater::UpdaterExt;
 
 use crate::clients::{self, ClientKind, ClientPaths};
 use crate::config;
 use crate::hub::Desktop;
 use crate::tailscale::{self, Report};
+use crate::updates::Updates;
 
 pub struct Backend<R: Runtime> {
     app: AppHandle<R>,
@@ -40,6 +40,13 @@ impl<R: Runtime> Backend<R> {
 
     fn public_url(&self) -> String {
         self.desktop.hub_url()
+    }
+
+    fn updates(&self) -> Result<Arc<Updates>, String> {
+        self.app
+            .try_state::<Arc<Updates>>()
+            .map(|updates| updates.inner().clone())
+            .ok_or_else(|| "Updates are not available yet.".to_string())
     }
 }
 
@@ -159,48 +166,22 @@ impl<R: Runtime> DesktopBackend for Backend<R> {
         result.map_err(|error| format!("Could not update launch at login: {error}"))
     }
 
+    fn update_status(&self) -> Value {
+        self.updates()
+            .map(|updates| updates.to_json())
+            .unwrap_or_else(|_| json!({"available": false, "current_version": env!("CARGO_PKG_VERSION")}))
+    }
+
     fn check_update(&self) -> Result<Value, String> {
-        let updater = self
-            .app
-            .updater()
-            .map_err(|error| format!("Could not initialize updates: {error}"))?;
-        let update = tauri::async_runtime::block_on(updater.check())
-            .map_err(|error| format!("Could not check for updates: {error}"))?;
-        match update {
-            Some(update) => Ok(json!({
-                "available": true,
-                "current_version": update.current_version,
-                "version": update.version,
-                "notes": update.body,
-                "date": update.date.map(|date| date.to_string()),
-            })),
-            None => Ok(json!({
-                "available": false,
-                "current_version": env!("CARGO_PKG_VERSION"),
-            })),
-        }
+        let updates = self.updates()?;
+        tauri::async_runtime::block_on(updates.check(&self.app))?;
+        Ok(updates.to_json())
     }
 
     fn install_update(&self) -> Result<(), String> {
-        let updater = self
-            .app
-            .updater()
-            .map_err(|error| format!("Could not initialize updates: {error}"))?;
-        let update = tauri::async_runtime::block_on(updater.check())
-            .map_err(|error| format!("Could not check for updates: {error}"))?;
-        let Some(update) = update else {
-            return Err("Relay Hub is already up to date.".into());
-        };
-        tauri::async_runtime::block_on(update.download_and_install(|_, _| {}, || {}))
-            .map_err(|error| format!("Could not install update: {error}"))?;
-        let app = self.app.clone();
-        let desktop = self.desktop.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-            desktop.stop().await;
-            app.restart();
-        });
-        Ok(())
+        self.updates()?
+            .install(&self.app, self.desktop.clone(), self.shared())
+            .map(|_| ())
     }
 
     fn quit_app(&self) -> Result<(), String> {

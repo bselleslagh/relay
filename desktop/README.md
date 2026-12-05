@@ -44,6 +44,10 @@ The window opens signed in. Closing it keeps the hub running in the menu bar or 
   the app process. That sets a cookie that works only on the loopback address the app serves, never through
   Tailscale Serve or any proxy. Browsers keep signing in with one-time codes and the strict `__Host-` cookie.
   Desktop-only endpoints (`/web/api/desktop/*`: pairing codes, devices, Tailscale, backups) answer only that window.
+- **Updates.** About 30 seconds after launch and every 6 hours, the app checks GitHub Releases for a newer signed
+  version. When it finds one, the dashboard's top bar, the Server tab and the tray menu offer it, and one click
+  downloads it, verifies its signature, installs it and restarts Relay Hub. On Windows the installer takes over and
+  reopens the app; on Linux, `.deb` and `.rpm` installs ask for your password.
 - **Links leave the window.** AI app install links (`claude-cli://`, `codex://`, `cursor://`, `vscode:`), an agent's
   OAuth return to its own `http://127.0.0.1` address and web pages open in the operating system.
 - **Data folder.** `relay-hub.sqlite3`, `config.json` (with the MCP token, readable only by you) and `relay-hub.log`

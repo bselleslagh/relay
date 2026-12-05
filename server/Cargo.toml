@@ -1,7 +1,7 @@
 [package]
 name = "relay-hub"
 # The plugin version, the web UI footer and serverInfo report this version.
-version = "0.2.0" # x-release-please-version
+version = "0.2.1" # x-release-please-version
 edition = "2024"
 rust-version = "1.88"
 description = "Self-hosted companion for the Relay iPhone app: an MCP endpoint and queue for Apple Health writes, plus a private web UI."

@@ -39,7 +39,7 @@ struct Status {
     error: Option<String>,
 }
 
-type Listener = Box<dyn Fn(&Offer) + Send + Sync>;
+type Listener = Arc<dyn Fn(&Offer) + Send + Sync>;
 
 /// The newest release the app knows about, shared by the dashboard, the tray and the background check.
 #[derive(Default)]
@@ -68,12 +68,14 @@ impl Updates {
 
     /// Call `listener` whenever an update is found, starts installing or fails to install.
     pub fn on_change(&self, listener: impl Fn(&Offer) + Send + Sync + 'static) {
-        lock(&self.listeners).push(Box::new(listener));
+        lock(&self.listeners).push(Arc::new(listener));
     }
 
     fn notify(&self) {
         let offer = self.offer();
-        for listener in lock(&self.listeners).iter() {
+        // Call them unlocked: the tray's listener waits for the main thread, which may be notifying too.
+        let listeners = lock(&self.listeners).clone();
+        for listener in listeners {
             listener(&offer);
         }
     }
@@ -115,13 +117,14 @@ impl Updates {
         found.map(|update| update.map(|update| update.version))
     }
 
-    /// Start installing the waiting update in the background and return its version. The app restarts into it.
+    /// Start installing the waiting update in the background. The app restarts into it; if it cannot, the returned
+    /// task ends with what went wrong.
     pub fn install<R: Runtime>(
         self: &Arc<Self>,
         app: &AppHandle<R>,
         desktop: Arc<Desktop>,
         backend: Arc<dyn DesktopBackend>,
-    ) -> Result<String, String> {
+    ) -> Result<tauri::async_runtime::JoinHandle<Option<String>>, String> {
         let update = {
             let mut status = lock(&self.status);
             if status.installing {
@@ -135,10 +138,9 @@ impl Updates {
             update
         };
         self.notify();
-        let version = update.version.clone();
         let updates = self.clone();
         let app = app.clone();
-        tauri::async_runtime::spawn(async move {
+        Ok(tauri::async_runtime::spawn(async move {
             // Ask again, so a release published or signed again since the last check is the one installed.
             let update = match latest(&app).await {
                 Ok(Some(fresh)) => {
@@ -146,7 +148,10 @@ impl Updates {
                     updates.notify();
                     fresh
                 }
-                Ok(None) => return updates.stop_installing(None, None),
+                Ok(None) => {
+                    updates.stop_installing(None, None);
+                    return None;
+                }
                 Err(message) => {
                     tracing::warn!("{message}; installing v{} as found earlier", update.version);
                     update
@@ -155,9 +160,9 @@ impl Updates {
             let version = update.version.clone();
             let Err(message) = install(&app, update.clone(), &desktop, backend).await;
             tracing::error!("Relay Hub could not update to v{version}: {message}");
-            updates.stop_installing(Some(update), Some(message));
-        });
-        Ok(version)
+            updates.stop_installing(Some(update), Some(message.clone()));
+            Some(message)
+        }))
     }
 
     /// The installation ended without restarting: offer `update` again, with what went wrong.
@@ -256,5 +261,28 @@ mod tests {
         assert_eq!(*lock(&offers), [Offer::Nothing]);
         assert_eq!(updates.to_json()["error"], "offline");
         assert_eq!(updates.to_json()["available"], false);
+    }
+
+    #[test]
+    fn a_listener_can_wait_for_another_thread_that_notifies() {
+        // Like the tray's listener, which waits for the main thread while a tray click there installs and notifies.
+        let updates = Updates::new();
+        let (other, waited) = (updates.clone(), std::sync::atomic::AtomicBool::new(false));
+        updates.on_change(move |_| {
+            if !waited.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let other = other.clone();
+                std::thread::spawn(move || other.notify()).join().unwrap();
+            }
+        });
+        let (done, finished) = std::sync::mpsc::channel();
+        let notifier = updates.clone();
+        std::thread::spawn(move || {
+            notifier.notify();
+            let _ = done.send(());
+        });
+        assert!(
+            finished.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "notify deadlocked"
+        );
     }
 }

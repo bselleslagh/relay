@@ -1076,15 +1076,22 @@ async function serverView() {
       const offer = (update) => {
         availableVersion = update?.available && update.version ? update.version : null;
         button.classList.toggle("primary", Boolean(availableVersion));
+        button.disabled = Boolean(update?.installing);
         button.textContent = update?.installing ? "Installing…" : availableVersion ? `Install v${availableVersion}` : "Check updates";
       };
       offer(stats.update);
       // Follow the top bar's button, which installs the same update.
       state.onUpdate = (update) => { if (button.isConnected) offer(update); };
+      showUpdate(stats.update);
       button.addEventListener("click", () => desktopAction(button, async () => {
         if (availableVersion) {
           button.textContent = "Installing…";
-          await installUpdate(availableVersion);
+          try {
+            await installUpdate(availableVersion);
+          } catch (error) {
+            offer(state.update);
+            throw error;
+          }
           return;
         }
         button.textContent = "Checking…";
@@ -1103,7 +1110,7 @@ async function serverView() {
           button.textContent = "Check updates";
           throw error;
         }
-      }));
+      }).then(() => { button.disabled = Boolean(state.update?.installing); }));
       return button;
     })()
     : null;

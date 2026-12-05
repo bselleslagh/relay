@@ -193,36 +193,42 @@ fn update_clicked(app: &AppHandle, item: MenuItem<Wry>) {
     let (Some(desktop), Some(updates)) = (app.try_state::<Arc<Desktop>>(), app.try_state::<Arc<Updates>>()) else {
         return;
     };
-    let (desktop, updates) = (desktop.inner().clone(), updates.inner().clone());
-    match updates.offer() {
-        Offer::Ready(_) => {
-            let backend = Arc::new(Backend::new(app.clone(), desktop.clone()));
-            if let Err(message) = updates.install(app, desktop, backend) {
-                tracing::warn!("{message}");
+    let (desktop, updates, app) = (desktop.inner().clone(), updates.inner().clone(), app.clone());
+    tauri::async_runtime::spawn(async move {
+        let answer = match updates.offer() {
+            Offer::Ready(_) => {
+                let backend = Arc::new(Backend::new(app.clone(), desktop.clone()));
+                match updates.install(&app, desktop, backend) {
+                    // The app restarts into the update; the task ends only when it could not.
+                    Ok(installing) => installing.await.ok().flatten().map(|_| "Could Not Install Update"),
+                    Err(message) => {
+                        tracing::warn!("{message}");
+                        None
+                    }
+                }
             }
-        }
-        Offer::Nothing => {
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
+            Offer::Nothing => {
                 let _ = item.set_text("Checking for Updates…");
                 let _ = item.set_enabled(false);
-                let answer = match updates.check(&app).await {
+                match updates.check(&app).await {
                     Ok(Some(_)) => None,
                     Ok(None) => Some("Relay Hub Is Up to Date"),
                     Err(message) => {
                         tracing::warn!("{message}");
                         Some("Could Not Check for Updates")
                     }
-                };
-                if let Some(answer) = answer {
-                    let _ = item.set_text(answer);
-                    tokio::time::sleep(Duration::from_secs(5)).await;
                 }
-                show_offer(&item, &updates.offer());
-            });
+            }
+            Offer::Installing(_) => None,
+        };
+        // Say what happened for a moment, then offer again.
+        if let Some(answer) = answer {
+            let _ = item.set_text(answer);
+            let _ = item.set_enabled(false);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            show_offer(&item, &updates.offer());
         }
-        Offer::Installing(_) => {}
-    }
+    });
 }
 
 fn build_tray(app: &AppHandle, desktop: &Arc<Desktop>, updates: &Arc<Updates>) -> tauri::Result<()> {

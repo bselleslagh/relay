@@ -1,6 +1,6 @@
-//! The `relay-hub` binary: the stdio MCP server, `serve` with the Docker health check, and configuration errors.
+//! The `relay-hub` binary: the stdio MCP server, `serve`, and configuration errors.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -73,12 +73,25 @@ fn free_port() -> std::io::Result<u16> {
     Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
 }
 
+/// True when the server on this port answers `GET /healthz` with 200 and `{"status":"ok"}`.
+fn healthy(port: &str) -> bool {
+    let Ok(mut stream) = std::net::TcpStream::connect(format!("127.0.0.1:{port}")) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
+    let request = format!("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let mut response = String::new();
+    stream.write_all(request.as_bytes()).is_ok()
+        && stream.read_to_string(&mut response).is_ok()
+        && response.starts_with("HTTP/1.1 200")
+        && response.contains(r#""status":"ok""#)
+}
+
 #[test]
-fn serve_answers_the_docker_health_check() -> TestResult {
+fn serve_answers_healthz() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let database = dir.path().join("hub.sqlite3");
     let port = free_port()?.to_string();
-    let mut server = hub(&database)
+    let mut server = hub(&dir.path().join("hub.sqlite3"))
         .args(["serve"])
         .env("RELAY_HUB_MCP_TOKEN", TOKEN)
         .env("RELAY_HUB_PORT", &port)
@@ -86,32 +99,17 @@ fn serve_answers_the_docker_health_check() -> TestResult {
         .stderr(Stdio::null())
         .spawn()?;
     let deadline = Instant::now() + Duration::from_secs(20);
-    let mut healthy = false;
+    let mut answered = false;
     while Instant::now() < deadline {
-        let status = hub(&database)
-            .arg("healthcheck")
-            .env("RELAY_HUB_PORT", &port)
-            .stderr(Stdio::null())
-            .status()?;
-        if status.success() {
-            healthy = true;
+        if healthy(&port) {
+            answered = true;
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let explicit = hub(&database)
-        .args(["healthcheck", "--url", &format!("http://127.0.0.1:{port}/healthz")])
-        .status()?;
     let _ = server.kill();
     let _ = server.wait();
-    assert!(healthy, "the server never became healthy");
-    assert!(explicit.success());
-    let closed = hub(&database)
-        .arg("healthcheck")
-        .env("RELAY_HUB_PORT", free_port()?.to_string())
-        .stderr(Stdio::null())
-        .status()?;
-    assert_eq!(closed.code(), Some(1));
+    assert!(answered, "the server never answered /healthz");
     Ok(())
 }
 
@@ -138,17 +136,7 @@ fn serve_refuses_to_start_without_a_strong_token() -> TestResult {
 }
 
 #[test]
-fn tokens_can_come_from_docker_secret_files() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let secret = dir.path().join("token");
-    std::fs::write(&secret, format!("{TOKEN}\n"))?;
-    let output = hub(&dir.path().join("hub.sqlite3"))
-        .args(["serve"])
-        .env("RELAY_HUB_MCP_TOKEN_FILE", &secret)
-        .env("RELAY_HUB_MCP_TOKEN", TOKEN)
-        .output()?;
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("not both"));
+fn generates_tokens_and_lists_every_command() -> TestResult {
     let output = Command::new(BINARY).arg("generate-token").output()?;
     let token = String::from_utf8(output.stdout)?;
     assert_eq!(token.trim().len(), 64);
@@ -168,7 +156,6 @@ fn tokens_can_come_from_docker_secret_files() -> TestResult {
         "generate-token",
         "backup",
         "mcp-stdio",
-        "healthcheck",
     ] {
         assert!(help.contains(command), "{command}");
     }

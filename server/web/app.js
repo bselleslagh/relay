@@ -1250,7 +1250,7 @@ async function hubView() {
           })))
           : rows(desktop
             ? row({ symbol: "phone", title: "No iPhone paired", sub: "Pair your iPhone in a few steps.", href: "#/hub/setup" })
-            : row({ symbol: "phone", title: "No iPhone paired", sub: "On the server, run relay-hub pair-device and enter the code in Relay." }))),
+            : row({ symbol: "phone", title: "No iPhone paired", sub: "Pair it from Setup in the Relay Hub app." }))),
       h("div", { class: "stack" },
         sectionCaption("AI apps"),
         rows(row({
@@ -1270,7 +1270,7 @@ async function hubView() {
             row({ symbol: "browser", title: `Signed in as ${state.session.name}`, sub: "Stays signed in while you use it at least once a month." }),
             row({ symbol: "logout", title: "Sign out", onClick: signOut }),
           ))),
-    desktop ? null : caption("Pair an iPhone with relay-hub pair-device and sign in another browser with relay-hub web-login. List and revoke them with relay-hub devices and relay-hub web-sessions."),
+    desktop ? null : caption("Pair an iPhone and sign in other browsers from Setup in the Relay Hub app."),
     desktop ? null : h("div", { class: "footer-mark" }, pixel("heart"), h("p", { text: "Your data. Your server." })),
     desktop ? null : caption(`Relay Hub ${state.session.version}`),
   );
@@ -1506,16 +1506,10 @@ function bearerTokenCard(mcpUrl, tokenEnv) {
       h("div", {},
         h("h2", { text: "Clients without OAuth" }),
         h("p", { text: "Use the static bearer token when an app cannot sign in through your browser." }))),
-    isDesktop()
-      ? h("p", { class: "step-note" }, "Send ", h("code", { text: `Authorization: Bearer <${tokenEnv}>` }),
-        " to ", h("code", { text: mcpUrl }), ". The token is never shown on this page: it is ",
-        h("code", { text: "mcp_token" }), " in ", h("code", { text: "config.json" }),
-        " in Relay Hub's data folder (Hub, Setup, Data folder).")
-      : h("p", { class: "step-note" }, "Send ", h("code", { text: `Authorization: Bearer <${tokenEnv}>` }),
-        " to ", h("code", { text: mcpUrl }), ". The token is never shown on this page: read ",
-        h("code", { text: tokenEnv }), " from ", h("code", { text: "server/.env" }),
-        " (or ", h("code", { text: `${tokenEnv}_FILE` }), ") on your Relay Hub server, or create one during setup with ",
-        h("code", { text: "relay-hub generate-token" }), "."),
+    h("p", { class: "step-note" }, "Send ", h("code", { text: `Authorization: Bearer <${tokenEnv}>` }),
+      " to ", h("code", { text: mcpUrl }), ". The token is never shown on this page: it is ",
+      h("code", { text: "mcp_token" }), " in ", h("code", { text: "config.json" }),
+      " in Relay Hub's data folder (in the Relay Hub app: Hub, Setup, Data folder)."),
     h("p", { class: "step-note" }, "To keep the token out of a config file, put it in an environment variable. Claude Code reads it as ",
       h("code", { text: `\${${tokenEnv}}` }), ", Cursor and Windsurf as ", h("code", { text: `\${env:${tokenEnv}}` }),
       ". In other apps, use their secret or environment-variable setting where they have one rather than writing the token into a file."));
@@ -2077,7 +2071,7 @@ async function setupView() {
   const back = ["#/hub", "Hub"];
   if (!isDesktop()) {
     return page(hero("Set up", null, back),
-      notice("info", "Guided setup is part of the Relay Hub desktop app. On a server, use the relay-hub commands listed under Hub."));
+      notice("info", "Setup is in the Relay Hub app, on the computer that runs your hub."));
   }
   const [overview, tailscale] = await Promise.all([desktopApi(""), desktopApi("/tailscale")]);
   const serveOn = Boolean(tailscale.serve?.active);
@@ -2152,7 +2146,6 @@ function showSignIn(message, linkCode) {
     input, problem, submit,
     h("p", { id: "code-help" },
       "In the Relay Hub app, open ", h("strong", { text: "Hub → Setup → 3. AI apps → Sign in your browser" }),
-      ". On a Docker server, run ", h("code", { text: "docker compose exec relay-hub relay-hub web-login" }),
       ". A code works once, for 10 minutes."));
   const signIn = async () => {
     submit.disabled = true;

@@ -77,7 +77,9 @@ impl Settings {
         require_mcp_token: bool,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<Settings, ConfigError> {
-        let token = secret("RELAY_HUB_MCP_TOKEN", &lookup)?.unwrap_or_default();
+        let token = lookup("RELAY_HUB_MCP_TOKEN")
+            .map(|value| value.trim().to_string())
+            .unwrap_or_default();
         if require_mcp_token && token.chars().count() < MIN_TOKEN_LENGTH {
             return Err(ConfigError(format!(
                 "RELAY_HUB_MCP_TOKEN must be at least {MIN_TOKEN_LENGTH} characters. Generate one with: relay-hub generate-token"
@@ -120,24 +122,6 @@ impl Settings {
         settings.pairing_minutes = pairing_minutes;
         Ok(settings)
     }
-}
-
-/// Read NAME, or the file named by NAME_FILE (Docker secrets).
-fn secret(name: &str, lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<String>, ConfigError> {
-    let value = lookup(name).filter(|value| !value.is_empty());
-    let path = lookup(&format!("{name}_FILE")).filter(|value| !value.is_empty());
-    let value = match (value, path) {
-        (Some(_), Some(_)) => return Err(ConfigError(format!("Set either {name} or {name}_FILE, not both"))),
-        (Some(value), None) => Some(value),
-        (None, Some(path)) => Some(
-            std::fs::read_to_string(&path)
-                .map_err(|error| ConfigError(format!("Could not read {name}_FILE ({path}): {error}")))?,
-        ),
-        (None, None) => None,
-    };
-    Ok(value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty()))
 }
 
 pub fn zone(name: &str) -> Result<TimeZone, ConfigError> {
@@ -248,13 +232,6 @@ mod tests {
         assert!(Settings::from_lookup(true, env(&[("RELAY_HUB_MCP_TOKEN", "short")])).is_err());
         assert!(Settings::from_lookup(false, env(&[])).is_ok());
         assert!(Settings::from_lookup(false, env(&[("RELAY_HUB_TIMEZONE", "Mars/Olympus")])).is_err());
-        assert!(
-            Settings::from_lookup(
-                false,
-                env(&[("RELAY_HUB_MCP_TOKEN", "x"), ("RELAY_HUB_MCP_TOKEN_FILE", "/x")])
-            )
-            .is_err()
-        );
         Ok(())
     }
 }

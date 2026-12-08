@@ -17,7 +17,6 @@ docs/OPEN-WEARABLES-AGENT-HANDOFF.md
 design/
 .env
 .env.*
-!.env.example
 *.mobileprovision
 *.p12
 *.xcresult/

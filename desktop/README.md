@@ -1,8 +1,7 @@
 # Relay Hub for Mac, Windows and Linux
 
-The Relay Hub desktop app runs your Relay Hub on your own computer, with no server and no terminal. It is the same
-hub as the Docker image (the `relay_hub` Rust library, served inside the app), plus a menu bar / tray icon and a
-guided setup.
+The Relay Hub desktop app runs your Relay Hub on your own computer, with no server and no terminal. It serves the hub
+(the `relay_hub` Rust library in `server/`) inside the app, with a menu bar / tray icon and a guided setup.
 
 ```text
 Relay (iPhone) ──HTTPS over Tailscale──▶ Relay Hub app on this computer ◀──MCP── Claude Desktop, Claude Code, Codex…
@@ -53,8 +52,7 @@ The window opens signed in. Closing it keeps the hub running in the menu bar or 
 - **Data folder.** `relay-hub.sqlite3`, `config.json` (with the MCP token, readable only by you) and `relay-hub.log`
   live in the app data folder: `~/Library/Application Support/io.github.bselleslagh.relayhub` on macOS,
   `%APPDATA%\io.github.bselleslagh.relayhub` on Windows and `~/.local/share/io.github.bselleslagh.relayhub` (or
-  `$XDG_DATA_HOME/…`) on Linux. `RELAY_DESKTOP_DATA_DIR` overrides it. The database is the same format as the Docker
-  hub's, so a `relay-hub.sqlite3` can move between them.
+  `$XDG_DATA_HOME/…`) on Linux. `RELAY_DESKTOP_DATA_DIR` overrides it.
 
 `config.json`:
 

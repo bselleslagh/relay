@@ -10,56 +10,25 @@ AI assistant ──MCP──▶ Relay Hub ◀──upload health data / pull and
 - **Reading:** Relay uploads every HealthKit quantity type, sleep stages, mindful sessions, stand hours, heart rate notifications, workouts and food entries. It also sends HealthKit's own daily statistics, which merge overlapping sources such as iPhone and Apple Watch, so totals are not double-counted. Deletions in Apple Health are mirrored.
 - **Writing:** the assistant calls `log_meal`. On its next sync, Relay saves the meal to Apple Health as one food entry, acknowledges it, and uploads it back with the rest of your nutrition.
 
-Relay Hub is a single Rust binary (`relay-hub`) with SQLite, the web UI and the agent plugin built in. Run it with Docker on an always-on machine, as below, or use the **[Relay Hub desktop app](../desktop/README.md)** for macOS, Windows and Linux, which runs the same hub with a menu bar icon and a guided setup for Tailscale, pairing and AI apps.
+Relay Hub runs in the **[Relay Hub desktop app](../desktop/README.md)** for macOS, Windows and Linux, which serves the hub with a menu bar icon and a guided setup for Tailscale, pairing and AI apps. This crate is the hub itself: a Rust library (`relay_hub`) with SQLite, the web UI and the agent plugin built in, which the desktop app embeds, and the `relay-hub` command for development and maintenance (see [Commands](#commands)).
 
-## Run it
+## Settings
 
-You need Docker with Compose on an always-on machine in your tailnet.
-
-```sh
-cd server
-cp .env.example .env
-openssl rand -hex 32          # paste as RELAY_HUB_MCP_TOKEN in .env
-chmod 600 .env
-docker compose up -d --build
-curl http://127.0.0.1:8787/healthz   # {"status":"ok"}
-```
-
-Compose builds from the repository root, because the hub is part of the Cargo workspace there; the image itself is a ~50 MB distroless image with only the `relay-hub` binary. Its `HEALTHCHECK` runs `relay-hub healthcheck`, so the image needs no shell, curl or Python.
-
-Compose publishes the port on `127.0.0.1` only. Expose it to your tailnet over HTTPS with Tailscale Serve. Relay only connects over HTTPS, and Serve provides the `*.ts.net` certificate:
-
-```sh
-sudo tailscale serve --bg --https=8443 http://127.0.0.1:8787
-tailscale serve status
-```
-
-Your hub address is then `https://<machine>.<tailnet>.ts.net:8443`. Use Serve, not Funnel: the hub is meant for your tailnet only. HTTPS certificates must be enabled for the tailnet.
-
-Data lives in the `relay-hub-data` volume (`/data/relay-hub.sqlite3`). Back it up while the hub runs with `docker compose exec relay-hub relay-hub backup /data/backup.sqlite3`, which writes a consistent copy, then `docker compose cp relay-hub:/data/backup.sqlite3 .` to take it off the volume.
-
-**Upgrading from the Python hub:** pull and run `docker compose up -d --build`. The Rust hub uses the same database schema, the same volume (owned by the same user, 10001), the same settings and the same API, so paired iPhones, web sessions, connected agents and your data carry over untouched.
-
-### Settings
+The desktop app keeps its settings in `config.json` in its data folder. The `relay-hub` command reads them from the environment:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `RELAY_HUB_MCP_TOKEN` or `RELAY_HUB_MCP_TOKEN_FILE` | required | Bearer token for MCP clients, at least 32 characters. |
+| `RELAY_HUB_MCP_TOKEN` | required for `serve` | Bearer token for MCP clients, at least 32 characters. |
 | `RELAY_HUB_TIMEZONE` | `UTC` | IANA zone for "today" and for records without a time zone of their own. |
 | `RELAY_HUB_TAILSCALE_LOGINS` | empty | Optional comma-separated allowlist of Tailscale Serve identities, e.g. `you@github`. When set, every request except `/healthz` must arrive through Serve from one of these users. Serve strips client-supplied copies of the header. Requests from the host itself or from tagged devices are then refused. |
 | `RELAY_HUB_PAIRING_MINUTES` | `10` | Lifetime of a pairing code. |
-| `RELAY_HUB_DATABASE` | `relay-hub.sqlite3` (`/data/relay-hub.sqlite3` in the image) | The SQLite database. |
-| `RELAY_HUB_HOST`, `RELAY_HUB_PORT` | `127.0.0.1`, `8787` (`0.0.0.0` in the image) | Where `relay-hub serve` listens. |
-| `RELAY_HUB_PUBLISH_PORT` | `8787` | Host port bound on `127.0.0.1` by `compose.yaml`. |
+| `RELAY_HUB_DATABASE` | `relay-hub.sqlite3` | The SQLite database. |
+| `RELAY_HUB_HOST`, `RELAY_HUB_PORT` | `127.0.0.1`, `8787` | Where `relay-hub serve` listens. |
 | `RELAY_HUB_PUBLIC_URL` | empty | Your hub address, such as `https://<machine>.<tailnet>.ts.net:8443`. Turns on OAuth sign-in, one-click MCP install links, and the Claude Code and Codex plugin. Without it, MCP clients use the token. |
 
 ## Pair the iPhone
 
-```sh
-docker compose exec relay-hub relay-hub pair-device --name "My iPhone"
-```
-
-This prints a one-time code such as `K7QM-2XRD`. In Relay, tap **Connect your Relay Hub**, enter your hub address and the code, then choose Health access.
+In the Relay Hub app, open **Hub → Setup → Pair your iPhone** and choose **Generate pairing code** (or run `relay-hub pair-device`). This shows a one-time code such as `K7QM-2XRD`. In Relay, tap **Connect your Relay Hub**, enter your hub address and the code, then choose Health access.
 
 - The code works once and expires after 10 minutes. After 10 wrong codes within 15 minutes, every open code is revoked. Create a new one; it works immediately.
 - The iPhone receives its own device token. Only its SHA-256 hash is stored on the hub. The MCP token never goes on the phone.
@@ -78,13 +47,7 @@ Open your hub address, `https://<machine>.<tailnet>.ts.net:8443`, in a browser o
 
 The browser calls the same tools as an MCP client, so both always show the same numbers and follow the same rules. Health data itself only comes from Apple Health: the only thing the web UI can add is a meal, which Relay saves to Apple Health on its next sync and then uploads back with the rest of your nutrition.
 
-Sign in with a one-time code:
-
-```sh
-docker compose exec relay-hub relay-hub web-login --name "MacBook"
-```
-
-Enter the code on the sign-in page. Like a pairing code, it works once and expires after `RELAY_HUB_PAIRING_MINUTES`; wrong guesses count toward the same limit as pairing codes.
+Sign in with a one-time code: in the Relay Hub app, open **Hub → Setup → 3. AI apps → Sign in your browser** (or run `relay-hub web-login`). Enter the code on the sign-in page. Like a pairing code, it works once and expires after `RELAY_HUB_PAIRING_MINUTES`; wrong guesses count toward the same limit as pairing codes.
 
 - The browser gets its own session token in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie. Only its SHA-256 hash is stored. Neither the MCP token nor a device token signs in to the web UI, and a browser session cannot use MCP or the device API.
 - A session ends after 30 days without use, when you sign out, or when you revoke it: `relay-hub web-sessions`, `relay-hub revoke-web-session <id>`.
@@ -271,6 +234,8 @@ Validation and storage:
 
 ## Commands
 
+The `relay-hub` command works on the database named by `RELAY_HUB_DATABASE`. Build it with `cargo build -p relay-hub` or run it with `cargo run -p relay-hub -- <command>`.
+
 | Command | What it does |
 | --- | --- |
 | `relay-hub serve` | Run the MCP endpoint, the device API and the web UI. Needs `RELAY_HUB_MCP_TOKEN`. |
@@ -282,7 +247,6 @@ Validation and storage:
 | `relay-hub generate-token` | Print a random token for `RELAY_HUB_MCP_TOKEN`. |
 | `relay-hub backup <file>` | Write a consistent copy of the database while the server runs. |
 | `relay-hub mcp-stdio` | Serve MCP over stdin/stdout for a local client such as Claude Desktop. |
-| `relay-hub healthcheck [--url U]` | Exit 0 when the local server answers `/healthz` (Docker's `HEALTHCHECK`). |
 
 ## Development
 

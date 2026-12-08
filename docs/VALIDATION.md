@@ -29,6 +29,10 @@ Parity with the Python hub was checked directly before it was removed: on databa
 
 The release binaries were smoke-tested on Linux: `relay-hub serve` (pairing, uploads, MCP tools, cloning the plugin marketplace, `mcp-stdio`), the Docker image (healthy on a read-only root filesystem with all capabilities dropped), and the desktop app on WebKitGTK with a temporary data folder (first-run configuration, the embedded hub, the window signed in through its bootstrap cookie, `relay-desktop mcp-stdio`, clean shutdown). macOS and Windows builds run in the `Rust` workflow.
 
+## Docker setup removed — 8 December 2026
+
+Relay Hub now runs only in the desktop app. The Dockerfile, `compose.yaml`, `.env.example`, the CI Docker job, the `relay-hub healthcheck` command and `RELAY_HUB_MCP_TOKEN_FILE` were removed; the `relay-hub` command stays for development and maintenance. On Linux, `cargo fmt --check` and `cargo clippy --workspace --all-targets -D warnings` are clean and `cargo test --workspace` passes 180 tests, including `serve` answering `/healthz` from the real binary.
+
 ## Previous iOS and server verification
 
 The public configuration built without warnings and passed all 35 iOS tests on iPhone 17 Pro Simulator with Xcode 27: 31 unit/integration tests and four UI tests. Tests used the example bundle identifier and did not contact a real server.

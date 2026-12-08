@@ -1,11 +1,9 @@
 //! Command line: run the server and manage paired iPhones, web sign-ins and connected coding agents.
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
@@ -70,17 +68,11 @@ pub enum Command {
     GenerateToken,
     /// Write a consistent copy of the database to a new file, while the server keeps running
     Backup {
-        /// Where to write the copy, such as /data/backup.sqlite3; must not exist yet
+        /// Where to write the copy, such as backup.sqlite3; must not exist yet
         path: std::path::PathBuf,
     },
     /// Serve MCP over stdin and stdout for a local client such as Claude Desktop (no Node.js needed)
     McpStdio,
-    /// Check that the server on this machine answers /healthz (for Docker's HEALTHCHECK)
-    Healthcheck {
-        /// Address to check; defaults to 127.0.0.1 and RELAY_HUB_PORT
-        #[arg(long)]
-        url: Option<String>,
-    },
 }
 
 /// Parse arguments and run a command. `serve` and `mcp-stdio` run until stopped.
@@ -95,7 +87,6 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let code = match cli.command {
         Command::Serve => serve(),
         Command::McpStdio => mcp_stdio(),
-        Command::Healthcheck { url } => healthcheck(url.as_deref(), &|name| std::env::var(name).ok()),
         command => run(
             command,
             &|name| std::env::var(name).ok(),
@@ -109,7 +100,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
 fn init_logging(default: &str) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default));
-    // Colours only for a terminal, not for `docker logs` or log files.
+    // Colours only for a terminal, not for log files.
     let ansi = std::io::IsTerminal::is_terminal(&std::io::stderr());
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -167,7 +158,7 @@ fn serve() -> u8 {
     }
 }
 
-/// Ctrl-C, or SIGTERM from Docker.
+/// Ctrl-C, or SIGTERM.
 pub async fn shutdown_signal() {
     let interrupt = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -216,75 +207,6 @@ pub fn run_mcp_stdio(settings: Settings) -> Result<(), Box<dyn std::error::Error
     };
     runtime()?.block_on(crate::mcp::run_stdio(context))?;
     Ok(())
-}
-
-/// Ask the local server for `/healthz` without curl or Python in the image.
-pub fn healthcheck(url: Option<&str>, lookup: &dyn Fn(&str) -> Option<String>) -> u8 {
-    let (host, port, path) = match url {
-        Some(url) => {
-            let rest = url.strip_prefix("http://").unwrap_or(url);
-            let (authority, path) = rest
-                .split_once('/')
-                .map_or((rest, "/healthz".to_string()), |(a, p)| (a, format!("/{p}")));
-            let (host, port) = authority.rsplit_once(':').unwrap_or((authority, "80"));
-            (host.to_string(), port.parse().unwrap_or(80), path)
-        }
-        None => {
-            let host = lookup("RELAY_HUB_HOST").unwrap_or_default();
-            let host = if host.is_empty() || host == "0.0.0.0" || host == "::" {
-                "127.0.0.1".to_string()
-            } else {
-                host
-            };
-            let port = lookup("RELAY_HUB_PORT")
-                .and_then(|port| port.parse().ok())
-                .unwrap_or(crate::config::DEFAULT_PORT);
-            (host, port, "/healthz".to_string())
-        }
-    };
-    match check(&host, port, &path) {
-        Ok(()) => 0,
-        Err(problem) => {
-            eprintln!("relay-hub: health check failed: {problem}");
-            1
-        }
-    }
-}
-
-fn check(host: &str, port: u16, path: &str) -> Result<(), String> {
-    let timeout = Duration::from_secs(4);
-    let address = (host.trim_matches(['[', ']']), port)
-        .to_socket_addrs()
-        .map_err(|error| error.to_string())?
-        .next()
-        .ok_or("no address")?;
-    let mut stream = TcpStream::connect_timeout(&address, timeout).map_err(|error| error.to_string())?;
-    stream
-        .set_read_timeout(Some(timeout))
-        .map_err(|error| error.to_string())?;
-    stream
-        .set_write_timeout(Some(timeout))
-        .map_err(|error| error.to_string())?;
-    write!(
-        stream,
-        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
-    )
-    .map_err(|error| error.to_string())?;
-    let mut response = Vec::new();
-    stream
-        .take(64 * 1024)
-        .read_to_end(&mut response)
-        .map_err(|error| error.to_string())?;
-    let response = String::from_utf8_lossy(&response);
-    let status_ok = response
-        .lines()
-        .next()
-        .is_some_and(|line| line.split(' ').nth(1) == Some("200"));
-    if status_ok && response.contains("\"ok\"") {
-        Ok(())
-    } else {
-        Err(response.lines().next().unwrap_or("no response").to_string())
-    }
 }
 
 /// The management commands, writing to `out` and `err`. Returns the exit code.
@@ -396,7 +318,7 @@ fn manage(
             }
             writeln!(out, "Disconnected. That agent has to sign in again.")?;
         }
-        Command::Serve | Command::McpStdio | Command::GenerateToken | Command::Healthcheck { .. } => {}
+        Command::Serve | Command::McpStdio | Command::GenerateToken => {}
     }
     Ok(0)
 }

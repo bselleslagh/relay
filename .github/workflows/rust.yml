@@ -63,17 +63,3 @@ jobs:
           if ($deps -notmatch '(?i)kernel32\.dll') { throw "dumpbin did not list relay-desktop.exe's DLLs" }
           if ($deps -match '(?i)vcruntime|msvcp|api-ms-win-crt') { throw "relay-desktop.exe links the Visual C++ runtime as a DLL" }
 
-  docker:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build the image and check its health check
-        run: |
-          docker build -f server/Dockerfile -t relay-hub:ci .
-          docker run -d --name hub -e RELAY_HUB_MCP_TOKEN=$(openssl rand -hex 32) --read-only --tmpfs /tmp --health-interval=2s relay-hub:ci
-          for attempt in $(seq 1 30); do
-            [ "$(docker inspect -f '{{.State.Health.Status}}' hub)" = healthy ] && exit 0
-            sleep 1
-          done
-          docker logs hub
-          exit 1

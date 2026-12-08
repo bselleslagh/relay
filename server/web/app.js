@@ -2025,6 +2025,13 @@ function aiStep(overview, tailscale) {
   const mcpUrl = `${hubUrl}/mcp`;
   const marketplaceUrl = `${hubUrl}/agents.git`;
   const stdio = overview.app.mcp_stdio || [];
+  const browser = h("div", { class: "setup-result", "aria-live": "polite" });
+  const signIn = actionButton("Sign in your browser", "browser", async () => {
+    const result = await desktopApi("/browser-sign-in", {});
+    browser.replaceChildren(h("p", { class: "step-note" },
+      result.opened ? "Your browser opened your hub and signs in by itself. If it didn't, or on another device, open " : "Open ",
+      h("code", { text: result.url.replace(/#.*$/, "") }), " and enter ", h("strong", { text: result.code }), ". The code works once, for 10 minutes."));
+  });
   return setupCard(3, "Connect AI apps", "Copy one prompt and paste it into any AI assistant — no config files to edit.", false,
     linkMcpPanel({ mcpUrl, marketplaceUrl, stdio, heading: null, subtitle: null }),
     rows(row({
@@ -2032,7 +2039,9 @@ function aiStep(overview, tailscale) {
       title: "Connected apps & manual setup",
       sub: "View approved assistants, disconnect apps, or copy per-app configs",
       href: "#/hub/agents",
-    })));
+    })),
+    h("div", { class: "button-row" }, signIn),
+    browser);
 }
 
 function settingsSection(overview) {

@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="#get-started">Get started</a> ·
-  <a href="server/README.md">Run Relay Hub</a> ·
+  <a href="server/README.md">Relay Hub guide</a> ·
   <a href="desktop/README.md">Desktop app</a> ·
   <a href="docs/COVERAGE.md">Health data coverage</a> ·
   <a href="server/README.md#connect-an-ai-assistant">Connect an AI assistant</a>

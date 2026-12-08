@@ -2029,7 +2029,7 @@ function aiStep(overview, tailscale) {
   const signIn = actionButton("Sign in your browser", "browser", async () => {
     const result = await desktopApi("/browser-sign-in", {});
     browser.replaceChildren(h("p", { class: "step-note" },
-      result.opened ? "Your browser opened your hub and signs in by itself. If it didn't, or on another device, open " : "Open ",
+      result.opened ? "Your browser opened your hub and signs in by itself. If it didn't, open " : "Open ",
       h("code", { text: result.url.replace(/#.*$/, "") }), " and enter ", h("strong", { text: result.code }), ". The code works once, for 10 minutes."));
   });
   return setupCard(3, "Connect AI apps", "Copy one prompt and paste it into any AI assistant — no config files to edit.", false,
